@@ -8,6 +8,13 @@
       "when": 1796111749903,
       "tag": "0000_init_leads_and_events",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796115946209,
+      "tag": "0001_add_extraction_ok_and_lease",
+      "breakpoints": true
     }
   ]
 }

@@ -1,5 +1,6 @@
 import {
   bigint,
+  boolean,
   index,
   integer,
   jsonb,
@@ -49,6 +50,12 @@ export const leads = pgTable("leads", {
   extractedEdited: jsonb("extracted_edited"),
   enrichment: jsonb("enrichment"),
   routingReason: text("routing_reason"),
+  // null = not attempted / in progress, true = LLM extraction succeeded,
+  // false = fell back to SAFE_FALLBACK. Dedup re-processes leads that are not true.
+  extractionOk: boolean("extraction_ok"),
+  // Processing lease: set when a worker claims the lead. A PROCESSING lead with a
+  // stale lease (crashed function) may be claimed again. See lib/db/leads.ts.
+  processingStartedAt: timestamp("processing_started_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 });

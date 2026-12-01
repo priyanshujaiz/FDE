@@ -14,4 +14,9 @@ export const config = {
     minCallMs: 1_500, // don't start a call with less time than this left
     maxInputChars: 8_000,
   },
+  pipeline: {
+    // A PROCESSING lead whose lease is older than this is treated as crashed and
+    // may be re-claimed. > LLM deadline (24s) + enrichment + webhook, < Vercel 300s.
+    leaseMs: num(process.env.PROCESSING_LEASE_MS, 90_000),
+  },
 };
