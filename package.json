@@ -9,7 +9,8 @@
     "lint": "eslint",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "drizzle-kit migrate",
-    "test": "vitest run"
+    "test": "vitest run",
+    "try:extract": "node --env-file=.env.local --import tsx scripts/try-extract.ts"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.2.2",
