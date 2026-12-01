@@ -1,0 +1,17 @@
+// Tunable limits. Free-tier quotas change, so everything is overridable by env.
+const num = (v: string | undefined, d: number) => {
+  const n = Number(v);
+  return Number.isFinite(n) && n > 0 ? n : d;
+};
+
+export const config = {
+  llm: {
+    groqModel: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
+    geminiModel: process.env.GEMINI_MODEL || "gemini-2.5-flash",
+    callTimeoutMs: num(process.env.LLM_CALL_TIMEOUT_MS, 8_000),
+    deadlineMs: num(process.env.LLM_DEADLINE_MS, 24_000),
+    maxCalls: 3, // initial + repair + one provider switch; see D3
+    minCallMs: 1_500, // don't start a call with less time than this left
+    maxInputChars: 8_000,
+  },
+};
