@@ -11,6 +11,8 @@ export type WebsiteOutcome =
   | "connect_error"
   | "tls_error"
   | "too_many_redirects"
+  | "redirected_off_domain" // final response served by an unrelated host
+  | "parked" // title says the domain is parked / for sale
   | "error";
 
 export type WebsiteResult = {
@@ -42,6 +44,23 @@ const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const LIVE_EXTRA = new Set([401, 403, 429]); // real server, blocking bots (E2)
 
 export const isLiveStatus = (s: number) => (s >= 200 && s < 300) || LIVE_EXTRA.has(s);
+
+/**
+ * The final response must come from the company's own domain or its www twin.
+ * acme.io <-> www.acme.io is fine; acme.io -> hugedomains.com is not, and
+ * neither is a different subdomain (shop.acme.io). A company that moved to a
+ * new domain therefore lands in NEEDS_REVIEW, never REJECTED.
+ */
+export function isSameSite(finalHost: string, domain: string): boolean {
+  const bare = (h: string) => h.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
+  return bare(finalHost) === bare(domain);
+}
+
+// Clear parking / for-sale signals only; a generic or empty title is not one.
+const PARKED_TITLE =
+  /\b(domain (name )?(is )?for sale|this domain (is|may be) for sale|buy this domain|domain parking|parked (domain|free)|is parked|hugedomains|sedo|dan\.com|afternic|bodis|parkingcrew|domain expired)\b/i;
+
+export const isParkedTitle = (title: string) => PARKED_TITLE.test(title);
 
 class HopError extends Error {
   constructor(public outcome: WebsiteOutcome, message: string) {
@@ -191,15 +210,28 @@ export async function checkWebsite(domain: string, fetchFn: FetchFn = safeFetch)
     } else {
       await discard(res);
     }
+    // Status, title and final URL are always kept for the audit trace, even
+    // when the evidence below makes the site "not live".
+    const seen = { status_code: res.status, title, final_url: url };
+    const finalHost = new URL(url).hostname;
+    if (!isSameSite(finalHost, domain)) {
+      return result({
+        ...seen,
+        live: false,
+        outcome: "redirected_off_domain",
+        error: `HTTP ${res.status} from ${finalHost} (${url})`,
+      });
+    }
+    if (title && isParkedTitle(title)) {
+      return result({
+        ...seen,
+        live: false,
+        outcome: "parked",
+        error: `domain parked or for sale: HTTP ${res.status}, title "${title}"`,
+      });
+    }
     const live = isLiveStatus(res.status);
-    return result({
-      live,
-      status_code: res.status,
-      title,
-      final_url: url,
-      outcome: "ok",
-      ...(live ? {} : { error: `HTTP ${res.status}` }),
-    });
+    return result({ ...seen, live, outcome: "ok", ...(live ? {} : { error: `HTTP ${res.status}` }) });
   } catch (err) {
     return failed(classify(err, controller.signal));
   } finally {

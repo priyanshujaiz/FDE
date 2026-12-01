@@ -112,6 +112,53 @@ describe("checkWebsite", () => {
     expect(calls).toEqual(["https://slow.io/"]);
   });
 
+  it("off-domain redirect is not live, but status/title/final_url are kept (FreightPulse case)", async () => {
+    const parked = "https://www.hugedomains.com/domain_profile.cfm?d=freightpulse.com";
+    const { fn } = fakeFetch({
+      "https://freightpulse.com/": { status: 302, location: parked },
+      [parked]: { status: 403, html: "<title>Just a moment...</title>" },
+    });
+    const r = await checkWebsite("freightpulse.com", fn);
+    expect(r).toMatchObject({
+      live: false,
+      outcome: "redirected_off_domain",
+      status_code: 403,
+      final_url: parked,
+      title: "Just a moment...",
+    });
+    expect(r.error).toMatch(/^HTTP 403 from www\.hugedomains\.com/);
+  });
+
+  it("www <-> bare redirects stay on-site; other subdomains do not", async () => {
+    const { fn } = fakeFetch({
+      "https://acme.io/": { status: 301, location: "https://www.acme.io/" },
+      "https://www.acme.io/": { status: 200 },
+      "https://www.beta.io/": { status: 301, location: "https://beta.io/" },
+      "https://beta.io/": { status: 200 },
+      "https://gamma.io/": { status: 301, location: "https://shop.gamma.io/" },
+      "https://shop.gamma.io/": { status: 200 },
+    });
+    expect((await checkWebsite("acme.io", fn)).live).toBe(true);
+    expect((await checkWebsite("www.beta.io", fn)).live).toBe(true);
+    expect((await checkWebsite("gamma.io", fn)).outcome).toBe("redirected_off_domain");
+  });
+
+  it.each([
+    "This domain is for sale!",
+    "freightpulse.com - Buy this domain",
+    "Domain Parking | Sedo",
+    "acme.io is parked free, courtesy of GoDaddy.com",
+  ])("parked title %j -> not live", async (title) => {
+    const { fn } = fakeFetch({ "https://p.io/": { status: 200, html: `<title>${title}</title>` } });
+    const r = await checkWebsite("p.io", fn);
+    expect(r).toMatchObject({ live: false, outcome: "parked", status_code: 200 });
+  });
+
+  it("ordinary titles are not mistaken for parking", async () => {
+    const { fn } = fakeFetch({ "https://ok.io/": { status: 200, html: "<title>Sales automation for SMBs</title>" } });
+    expect((await checkWebsite("ok.io", fn)).live).toBe(true);
+  });
+
   it("does not parse a title from non-HTML responses", async () => {
     const { fn } = fakeFetch({ "https://api.io/": { status: 200, type: "application/json", html: "<title>x</title>" } });
     expect((await checkWebsite("api.io", fn)).title).toBeNull();
