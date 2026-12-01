@@ -1,0 +1,131 @@
+import { describe, expect, it } from "vitest";
+import { extractLead, type ExtractDeps } from "../lib/pipeline/extract";
+import { ProviderError, type ProviderFn, type ProviderResult } from "../lib/pipeline/providers";
+
+const TEXT = "Hi, I'm Aarav from Northstar (northstar.ai), aarav@northstar.ai, budget $12k";
+const VALID = JSON.stringify({
+  contact_name: "Aarav",
+  email: "aarav@northstar.ai",
+  company_name: "Northstar",
+  company_domain: "northstar.ai",
+  intent: "SALES",
+  urgency: "MEDIUM",
+  budget: "$12k",
+  summary: "Wants a workflow integration.",
+  confidence_score: 0.9,
+});
+
+type Step = string | ProviderError | { delayMs: number };
+
+/** Fake provider that plays back scripted responses and advances a fake clock. */
+function scripted(steps: Step[], clock: { t: number }, calls: string[], name: string): ProviderFn {
+  return async (messages, timeoutMs): Promise<ProviderResult> => {
+    calls.push(`${name}:${messages.length > 2 ? "repair" : "initial"}`);
+    const step = steps.shift();
+    if (step === undefined) throw new Error(`${name}: unexpected call`);
+    if (step instanceof ProviderError) throw step;
+    if (typeof step === "object") {
+      clock.t += Math.min(step.delayMs, timeoutMs);
+      throw new ProviderError("timeout", "slow");
+    }
+    clock.t += 100;
+    return { text: step, model: `${name}-model` };
+  };
+}
+
+function setup(groqSteps: Step[], geminiSteps: Step[] = []) {
+  const clock = { t: 0 };
+  const calls: string[] = [];
+  const deps: ExtractDeps = {
+    now: () => clock.t,
+    providers: {
+      groq: scripted(groqSteps, clock, calls, "groq"),
+      gemini: scripted(geminiSteps, clock, calls, "gemini"),
+    },
+  };
+  return { deps, calls, clock };
+}
+
+describe("extractLead (D3 retry policy)", () => {
+  it("succeeds on the first Groq call", async () => {
+    const { deps, calls } = setup([VALID]);
+    const r = await extractLead(TEXT, "email", deps);
+    expect(r.ok).toBe(true);
+    expect(r.provider).toBe("groq");
+    expect(r.extracted.email).toBe("aarav@northstar.ai");
+    expect(calls).toEqual(["groq:initial"]);
+  });
+
+  it("repairs malformed JSON on the same provider", async () => {
+    const { deps, calls } = setup(["{not json", VALID]);
+    const r = await extractLead(TEXT, "email", deps);
+    expect(r.ok).toBe(true);
+    expect(calls).toEqual(["groq:initial", "groq:repair"]);
+    expect(r.attempts.map((a) => a.outcome)).toEqual(["invalid_json", "ok"]);
+  });
+
+  it("repairs a missing key, and accepts ```json fences", async () => {
+    const missing = JSON.stringify({ ...JSON.parse(VALID), budget: undefined });
+    const { deps } = setup([missing, "```json\n" + VALID + "\n```"]);
+    const r = await extractLead(TEXT, "email", deps);
+    expect(r.ok).toBe(true);
+    expect(r.attempts[0].outcome).toBe("schema_invalid");
+    expect(r.attempts[0].error).toMatch(/budget/);
+  });
+
+  it("gives up after one failed repair and does NOT switch provider", async () => {
+    const { deps, calls } = setup(["garbage", '{"intent":"HOT"}']);
+    const r = await extractLead(TEXT, "email", deps);
+    expect(r.ok).toBe(false);
+    expect(calls).toEqual(["groq:initial", "groq:repair"]);
+    expect(r.extracted.intent).toBe("UNKNOWN");
+    expect(r.extracted.confidence_score).toBe(0);
+    expect(r.extracted.missing_fields).toHaveLength(5);
+    expect(r.failure_reason).toMatch(/invalid after repair/);
+  });
+
+  it("treats Groq strict-mode json_validate_failed as a validation failure (repair, no switch)", async () => {
+    const { deps, calls } = setup([new ProviderError("output_invalid", "json_validate_failed", 400, "{}"), VALID]);
+    const r = await extractLead(TEXT, "email", deps);
+    expect(r.ok).toBe(true);
+    expect(calls).toEqual(["groq:initial", "groq:repair"]);
+  });
+
+  it("switches to Gemini once on 429", async () => {
+    const { deps, calls } = setup([new ProviderError("rate_limited", "slow down", 429)], [VALID]);
+    const r = await extractLead(TEXT, "email", deps);
+    expect(r.ok).toBe(true);
+    expect(r.provider).toBe("gemini");
+    expect(calls).toEqual(["groq:initial", "gemini:initial"]);
+  });
+
+  it("switches on timeout, falls back safely if Gemini also fails", async () => {
+    const { deps, calls } = setup(
+      [{ delayMs: 99_999 }],
+      [new ProviderError("server_error", "boom", 503)],
+    );
+    const r = await extractLead(TEXT, "email", deps);
+    expect(r.ok).toBe(false);
+    expect(calls).toEqual(["groq:initial", "gemini:initial"]);
+    expect(r.attempts.map((a) => a.outcome)).toEqual(["timeout", "server_error"]);
+    expect(r.failure_reason).toBe("gemini server_error (503)");
+  });
+
+  it("does not switch on a bad_request (our bug, not an outage)", async () => {
+    const { deps, calls } = setup([new ProviderError("bad_request", "bad param", 400)]);
+    const r = await extractLead(TEXT, "email", deps);
+    expect(r.ok).toBe(false);
+    expect(calls).toEqual(["groq:initial"]);
+  });
+
+  it("never exceeds 3 calls or the overall deadline", async () => {
+    const { deps, calls, clock } = setup(
+      ["bad", { delayMs: 8_000 }],
+      [{ delayMs: 8_000 }],
+    );
+    const r = await extractLead(TEXT, "email", deps);
+    expect(r.ok).toBe(false);
+    expect(calls.length).toBeLessThanOrEqual(3);
+    expect(clock.t).toBeLessThanOrEqual(24_000);
+  });
+});
