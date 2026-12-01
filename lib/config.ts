@@ -7,7 +7,7 @@ const num = (v: string | undefined, d: number) => {
 export const config = {
   llm: {
     groqModel: process.env.GROQ_MODEL || "openai/gpt-oss-120b",
-    geminiModel: process.env.GEMINI_MODEL || "gemini-2.5-flash",
+    geminiModel: process.env.GEMINI_MODEL || "gemini-3.5-flash",
     callTimeoutMs: num(process.env.LLM_CALL_TIMEOUT_MS, 8_000),
     deadlineMs: num(process.env.LLM_DEADLINE_MS, 24_000),
     maxCalls: 3, // initial + repair + one provider switch; see D3

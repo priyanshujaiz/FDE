@@ -139,7 +139,9 @@ export const gemini: ProviderFn = async (messages, timeoutMs) => {
 
   if (!res.ok) {
     const msg = body?.error?.message ?? body?._raw ?? res.statusText;
-    throw new ProviderError(kindForStatus(res.status), msg, res.status);
+    // Gemini reports a bad key as 400 INVALID_ARGUMENT, not 401.
+    const kind = /api key/i.test(msg) ? "auth" : kindForStatus(res.status);
+    throw new ProviderError(kind, msg, res.status);
   }
   const text = body?.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("");
   if (typeof text !== "string" || !text.trim()) {
