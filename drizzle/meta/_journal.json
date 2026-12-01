@@ -15,6 +15,13 @@
       "when": 1796115946209,
       "tag": "0001_add_extraction_ok_and_lease",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796121663981,
+      "tag": "0002_pipeline_stage_and_lease_token",
+      "breakpoints": true
     }
   ]
 }

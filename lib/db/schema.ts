@@ -23,6 +23,11 @@ export const LEAD_STATUSES = [
   "FAILED",
 ] as const;
 
+// Technical pipeline progress, independent of the business `status`.
+// "failed" + failed_stage says where a technical failure happened.
+export const PIPELINE_STAGES = ["received", "extracted", "enriched", "completed", "failed"] as const;
+export const FAILED_STAGES = ["extraction", "enrichment", "routing"] as const;
+
 export const EVENT_STAGES = [
   "received",
   "dedup_hit",
@@ -31,6 +36,7 @@ export const EVENT_STAGES = [
   "enrichment_dns",
   "enrichment_http",
   "routing",
+  "pipeline", // technical failures / lease problems
   "review",
   "webhook",
 ] as const;
@@ -48,14 +54,24 @@ export const leads = pgTable("leads", {
   extracted: jsonb("extracted"),
   // Reviewer edits are stored separately so the original LLM output stays auditable.
   extractedEdited: jsonb("extracted_edited"),
+  // Exactly the PS `enrichment` object.
   enrichment: jsonb("enrichment"),
+  // Router inputs that don't belong in the PS shape (DNS VALID/INVALID/UNKNOWN,
+  // website outcome/domain). Persisted so a resumed run can re-route without re-enriching.
+  enrichmentDetail: jsonb("enrichment_detail"),
+  // Human-readable reasons joined; shown in UI, exports and the API response.
   routingReason: text("routing_reason"),
-  // null = not attempted / in progress, true = LLM extraction succeeded,
-  // false = fell back to SAFE_FALLBACK. Dedup re-processes leads that are not true.
+  // Structured pass/fail of every routing check (kept separate from the prose).
+  routingChecks: jsonb("routing_checks"),
+  // null = not attempted, true = LLM extraction succeeded, false = SAFE_FALLBACK.
   extractionOk: boolean("extraction_ok"),
-  // Processing lease: set when a worker claims the lead. A PROCESSING lead with a
-  // stale lease (crashed function) may be claimed again. See lib/db/leads.ts.
+  stage: text("stage", { enum: PIPELINE_STAGES }).notNull().default("received"),
+  failedStage: text("failed_stage", { enum: FAILED_STAGES }),
+  // Processing lease. Claiming sets both; every pipeline write is conditional on
+  // lease_token so a worker whose lease was taken over can't overwrite the new one.
+  // A PROCESSING lead with a stale lease (crashed function) may be re-claimed.
   processingStartedAt: timestamp("processing_started_at", { withTimezone: true }),
+  leaseToken: text("lease_token"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
 });
@@ -82,3 +98,5 @@ export type NewLead = typeof leads.$inferInsert;
 export type LeadEvent = typeof leadEvents.$inferSelect;
 export type EventStage = (typeof EVENT_STAGES)[number];
 export type EventStatus = (typeof EVENT_STATUSES)[number];
+export type PipelineStage = (typeof PIPELINE_STAGES)[number];
+export type FailedStage = (typeof FAILED_STAGES)[number];
