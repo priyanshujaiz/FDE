@@ -1,7 +1,7 @@
 import { isFreeEmailDomain } from "../free-email-domains";
 import type { ExtractedLead } from "../pipeline/schema";
-import { lookupMxCached, type MxResult } from "./dns";
-import { checkWebsiteCached, type WebsiteResult } from "./website";
+import { lookupMxCached, type MxOutcome, type MxResult } from "./dns";
+import { checkWebsiteCached, type WebsiteOutcome, type WebsiteResult } from "./website";
 
 /** Exactly the `enrichment` object from the PS response contract. */
 export type Enrichment = {
@@ -13,9 +13,33 @@ export type Enrichment = {
   enrichment_errors: string[];
 };
 
+/**
+ * DNS evidence in three states (R2). Only VALID proves the email domain;
+ * only UNKNOWN (we couldn't tell) may fall back to the matching website.
+ */
+export type DnsStatus = "VALID" | "INVALID" | "UNKNOWN" | "NOT_CHECKED";
+
+export function dnsStatus(outcome: MxOutcome | null | undefined): DnsStatus {
+  if (!outcome) return "NOT_CHECKED";
+  if (outcome === "ok") return "VALID";
+  if (outcome === "nxdomain" || outcome === "no_mx" || outcome === "null_mx") return "INVALID";
+  return "UNKNOWN"; // timeout / resolver error
+}
+
+/** Router inputs not in the PS shape; persisted on the lead. */
+export type EnrichmentDetail = {
+  email_domain: string | null;
+  email_dns: DnsStatus;
+  dns_result: MxOutcome | null;
+  website_domain: string | null;
+  website_outcome: WebsiteOutcome | null;
+  website_final_url: string | null;
+};
+
 /** Enrichment plus the raw lookup details for the audit trace. */
 export type EnrichmentResult = {
   enrichment: Enrichment;
+  detail: EnrichmentDetail;
   dns: MxResult | null;
   website: WebsiteResult | null;
   duration_ms: number;
@@ -63,6 +87,14 @@ export async function enrich(
       website_status_code: website?.status_code ?? null,
       website_title: website?.title ?? null,
       enrichment_errors: errors,
+    },
+    detail: {
+      email_domain: emailDomain,
+      email_dns: emailDomain ? (dns ? dnsStatus(dns.outcome) : "UNKNOWN") : "NOT_CHECKED",
+      dns_result: dns?.outcome ?? null,
+      website_domain: site,
+      website_outcome: website?.outcome ?? null,
+      website_final_url: website?.final_url ?? null,
     },
     dns,
     website,
