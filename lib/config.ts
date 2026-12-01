@@ -14,6 +14,16 @@ export const config = {
     minCallMs: 1_500, // don't start a call with less time than this left
     maxInputChars: 8_000,
   },
+  enrich: {
+    dnsTimeoutMs: num(process.env.DNS_TIMEOUT_MS, 3_000),
+    dnsAttempts: 2, // only transient DNS failures are retried
+    httpDeadlineMs: num(process.env.HTTP_DEADLINE_MS, 5_000), // total, incl. redirects
+    maxRedirects: 3,
+    maxBodyBytes: 256 * 1024,
+    userAgent: "LeadTriageBot/1.0",
+    cacheOkMs: 10 * 60_000,
+    cacheFailMs: 60_000,
+  },
   pipeline: {
     // A PROCESSING lead whose lease is older than this is treated as crashed and
     // may be re-claimed. > LLM deadline (24s) + enrichment + webhook, < Vercel 300s.
