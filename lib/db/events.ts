@@ -26,3 +26,28 @@ export async function logEvent(
     console.error("[logEvent] failed", { leadId, stage, status, err });
   }
 }
+
+export type EventInput = {
+  stage: EventStage;
+  status: EventStatus;
+  detail?: Record<string, unknown>;
+  durationMs?: number;
+};
+
+/** Several events in one INSERT (one DB round trip). Never throws. */
+export async function logEvents(leadId: string, events: EventInput[]): Promise<void> {
+  if (events.length === 0) return;
+  try {
+    await db.insert(leadEvents).values(
+      events.map((e) => ({
+        leadId,
+        stage: e.stage,
+        status: e.status,
+        detail: e.detail ?? null,
+        durationMs: e.durationMs != null ? Math.round(e.durationMs) : null,
+      })),
+    );
+  } catch (err) {
+    console.error("[logEvents] failed", { leadId, stages: events.map((e) => e.stage), err });
+  }
+}

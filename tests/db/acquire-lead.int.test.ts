@@ -35,20 +35,20 @@ describe.skipIf(!RUN)("acquireLead (dedup + concurrency guard)", async () => {
     expect(b.lead.id).toBe(a.lead.id);
   });
 
-  it("successful extraction -> duplicate, no reprocessing", async () => {
+  it("completed lead -> duplicate, no reprocessing", async () => {
     const a = await acquireLead(input("hello two"));
     created.push(a.lead.id);
-    await set(a.lead.id, { status: "AUTO_QUALIFIED", extractionOk: true });
+    await set(a.lead.id, { status: "AUTO_QUALIFIED", extractionOk: true, stage: "completed", processingStartedAt: null });
 
     const b = await acquireLead(input("hello two"));
     expect(b.action).toBe("duplicate");
     expect(b.lead.status).toBe("AUTO_QUALIFIED");
   });
 
-  it("failed extraction: 5 concurrent resubmits -> exactly one retry", async () => {
+  it("failed stage: 5 concurrent resubmits -> exactly one retry", async () => {
     const a = await acquireLead(input("hello three"));
     created.push(a.lead.id);
-    await set(a.lead.id, { status: "NEEDS_REVIEW", extractionOk: false });
+    await set(a.lead.id, { status: "NEEDS_REVIEW", extractionOk: false, stage: "failed", failedStage: "extraction", processingStartedAt: null });
 
     const results = await Promise.all(
       Array.from({ length: 5 }, () => acquireLead(input("hello three"))),
@@ -72,10 +72,27 @@ describe.skipIf(!RUN)("acquireLead (dedup + concurrency guard)", async () => {
     expect(b.action).toBe("process");
   });
 
-  it("failed extraction already decided by a human is not reprocessed", async () => {
+  it("enrichment failure after a successful extraction is retryable (extraction_ok = true)", async () => {
+    const a = await acquireLead(input("hello six"));
+    created.push(a.lead.id);
+    await set(a.lead.id, { status: "FAILED", extractionOk: true, stage: "failed", failedStage: "enrichment", processingStartedAt: null });
+
+    const b = await acquireLead(input("hello six"));
+    expect(b).toMatchObject({ action: "process", isRetry: true });
+    expect(b.lead.leaseToken).not.toBe(a.lead.leaseToken);
+  });
+
+  it("completed NEEDS_REVIEW lead is a duplicate, not a retry", async () => {
+    const a = await acquireLead(input("hello seven"));
+    created.push(a.lead.id);
+    await set(a.lead.id, { status: "NEEDS_REVIEW", extractionOk: true, stage: "completed", processingStartedAt: null });
+    expect((await acquireLead(input("hello seven"))).action).toBe("duplicate");
+  });
+
+  it("failed lead already decided by a human is not reprocessed", async () => {
     const a = await acquireLead(input("hello five"));
     created.push(a.lead.id);
-    await set(a.lead.id, { status: "APPROVED", extractionOk: false });
+    await set(a.lead.id, { status: "APPROVED", extractionOk: false, stage: "failed", failedStage: "extraction" });
 
     const b = await acquireLead(input("hello five"));
     expect(b.action).toBe("duplicate");

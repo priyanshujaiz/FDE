@@ -20,23 +20,26 @@ export type AcquireResult =
   /** Another request is processing this lead right now. */
   | { action: "in_progress"; lead: Lead };
 
-// Statuses a failed extraction may be retried from. APPROVED/REJECTED are
-// final (a human or the router decided), so they are never re-processed.
-const RETRYABLE = ["PROCESSING", "NEEDS_REVIEW", "FAILED"] as const;
+// Never re-process a lead a human (or the router) already decided.
+const RETRYABLE_STATUSES = ["PROCESSING", "NEEDS_REVIEW", "FAILED"] as const;
 
 /**
- * Dedup + concurrency guard (D2). Every step is a single SQL statement, so
+ * Dedup + concurrency guard (D2, R5). Every step is a single SQL statement, so
  * correctness comes from Postgres row locking, not from application checks:
  *
  * 1. INSERT ... ON CONFLICT (content_hash) DO NOTHING
  *    -> new lead: the caller owns it.
- * 2. Otherwise try to claim the existing row with one conditional UPDATE:
- *    extraction not succeeded, status retryable, and no live lease.
- *    Concurrent claimers serialize on the row lock; after the first commits,
- *    the rest re-check the WHERE clause, see a fresh lease, and match nothing.
+ * 2. Otherwise try to claim the existing row with ONE conditional UPDATE. It
+ *    matches only if the lead is retryable:
+ *      - stage = 'failed' (extraction, enrichment or routing failed), or
+ *      - status = PROCESSING with no/stale lease (the worker died mid-run),
+ *    and its status isn't a final human/router decision. Concurrent claimers
+ *    serialize on the row lock; after the first commits, the rest re-check
+ *    the WHERE clause against the new lease and match nothing.
  * 3. Otherwise read it: PROCESSING -> in_progress, anything else -> duplicate.
  *
- * Timestamps use the DB clock (now()) so app/DB clock skew can't break leases.
+ * Claiming issues a fresh lease_token; all later pipeline writes are
+ * conditional on it (see saveLeased). Timestamps use the DB clock.
  */
 export async function acquireLead(input: LeadInput): Promise<AcquireResult> {
   const hash = contentHash(input.rawText);
@@ -51,7 +54,9 @@ export async function acquireLead(input: LeadInput): Promise<AcquireResult> {
       rawText: input.rawText,
       contentHash: hash,
       status: "PROCESSING",
+      stage: "received",
       processingStartedAt: sql`now()`,
+      leaseToken: crypto.randomUUID(),
     })
     .onConflictDoNothing({ target: leads.contentHash })
     .returning();
@@ -63,16 +68,20 @@ export async function acquireLead(input: LeadInput): Promise<AcquireResult> {
   const leaseSecs = Math.round(config.pipeline.leaseMs / 1000);
   const [claimed] = await db
     .update(leads)
-    .set({ status: "PROCESSING", processingStartedAt: sql`now()` })
+    .set({ status: "PROCESSING", processingStartedAt: sql`now()`, leaseToken: crypto.randomUUID() })
     .where(
       and(
         eq(leads.contentHash, hash),
-        sql`${leads.extractionOk} is not true`,
-        inArray(leads.status, [...RETRYABLE]),
+        inArray(leads.status, [...RETRYABLE_STATUSES]),
         or(
-          ne(leads.status, "PROCESSING"),
-          isNull(leads.processingStartedAt),
-          lt(leads.processingStartedAt, sql`now() - make_interval(secs => ${leaseSecs})`),
+          and(ne(leads.status, "PROCESSING"), eq(leads.stage, "failed")),
+          and(
+            eq(leads.status, "PROCESSING"),
+            or(
+              isNull(leads.processingStartedAt),
+              lt(leads.processingStartedAt, sql`now() - make_interval(secs => ${leaseSecs})`),
+            ),
+          ),
         ),
       ),
     )
@@ -80,7 +89,7 @@ export async function acquireLead(input: LeadInput): Promise<AcquireResult> {
   if (claimed) {
     await logEvent(claimed.id, "dedup_hit", "ok", {
       action: "retry",
-      reason: "previous extraction did not succeed",
+      reason: claimed.failedStage ? `previous run failed at ${claimed.failedStage}` : "stale processing lease",
       channel: input.channel,
     });
     return { action: "process", lead: claimed, isRetry: true };
@@ -92,4 +101,29 @@ export async function acquireLead(input: LeadInput): Promise<AcquireResult> {
   const action = existing.status === "PROCESSING" ? "in_progress" : "duplicate";
   await logEvent(existing.id, "dedup_hit", "ok", { action, channel: input.channel });
   return { action, lead: existing };
+}
+
+export class LeaseLostError extends Error {
+  constructor(leadId: string) {
+    super(`lease lost for lead ${leadId}: another worker re-claimed it`);
+  }
+}
+
+/**
+ * Pipeline write guarded by the lease token. If another worker re-claimed the
+ * lead (our lease went stale), nothing is written and LeaseLostError is thrown,
+ * so a slow worker can never overwrite a newer run.
+ */
+export async function saveLeased(
+  leadId: string,
+  token: string,
+  values: Partial<typeof leads.$inferInsert>,
+): Promise<Lead> {
+  const [row] = await db
+    .update(leads)
+    .set(values)
+    .where(and(eq(leads.id, leadId), eq(leads.leaseToken, token)))
+    .returning();
+  if (!row) throw new LeaseLostError(leadId);
+  return row;
 }
