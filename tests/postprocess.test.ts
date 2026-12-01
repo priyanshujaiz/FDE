@@ -76,6 +76,16 @@ describe("postprocess", () => {
     expect(free.extracted.company_domain).toBeNull();
   });
 
+  it("rejects a free provider returned as company_domain (seen live from Groq)", () => {
+    const { extracted, corrections } = postprocess(
+      { ...base, email: "doc.rahul99@gmail.com", company_domain: "gmail.com" },
+      "reach me at doc.rahul99@gmail.com",
+    );
+    expect(extracted.company_domain).toBeNull();
+    expect(extracted.missing_fields).toContain("company_domain");
+    expect(corrections.join()).toMatch(/free email provider/);
+  });
+
   it("nulls a budget whose amount is not in the text", () => {
     const { extracted } = postprocess({ ...base, budget: "$50,000" }, "we have about $12,000");
     expect(extracted.budget).toBeNull();

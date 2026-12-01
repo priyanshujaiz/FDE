@@ -57,6 +57,9 @@ export function postprocess(
   // company_domain: valid hostname, present in text or equal to the email domain
   let domain = out.company_domain ? normalizeDomain(out.company_domain) : null;
   if (out.company_domain && !domain) drop("company_domain", "not a valid domain", false);
+  if (domain && isFreeEmailDomain(domain)) {
+    domain = drop("company_domain", `${domain} is a free email provider, not a company`, false);
+  }
   if (domain && !haystack.includes(domain) && domain !== emailDomain) {
     domain = drop("company_domain", "not found in input");
   }
