@@ -7,6 +7,7 @@ import { leads, type Lead } from "../db/schema";
 import { normalizeDomain } from "../pipeline/postprocess";
 import { enrichmentEvents, processLead, type ProcessResult } from "../pipeline/process";
 import { route } from "../pipeline/route";
+import { triggerWebhook } from "../webhooks/deliveries";
 import { INTENTS, NULLABLE_FIELDS, SAFE_FALLBACK, URGENCIES, type ExtractedLead } from "../pipeline/schema";
 
 import { ReviewError } from "./errors";
@@ -157,7 +158,9 @@ export async function editLead(id: string, body: unknown, deps: EditDeps = { enr
 
 // ---- Approve / Reject (U4) -------------------------------------------------
 
-async function decide(id: string, action: "approve" | "reject", note: string | null) {
+type Notify = (leadId: string, event: "lead.approved") => Promise<void>;
+
+async function decide(id: string, action: "approve" | "reject", note: string | null, notify: Notify = triggerWebhook) {
   const to = action === "approve" ? "APPROVED" : "REJECTED";
   const from = action === "approve" ? ["NEEDS_REVIEW"] : ["NEEDS_REVIEW", "FAILED"];
 
@@ -182,7 +185,8 @@ async function decide(id: string, action: "approve" | "reject", note: string | n
       detail: { action, reviewer: REVIEWER, before: rows[0].before, after: to, note },
     },
   ]);
-  // Phase 8: APPROVED triggers the outbound webhook here.
+  // Only an explicit human approval sends lead.approved (never an edit, U3).
+  if (to === "APPROVED") await notify(id, "lead.approved");
   return { status: to, before: rows[0].before };
 }
 
@@ -196,7 +200,7 @@ export function parseNote(body: unknown): string | null {
   return note.trim() || null;
 }
 
-export const approveLead = (id: string, note: string | null) => decide(id, "approve", note);
+export const approveLead = (id: string, note: string | null, notify?: Notify) => decide(id, "approve", note, notify);
 export const rejectLead = (id: string, note: string | null) => decide(id, "reject", note);
 
 // ---- Retry -----------------------------------------------------------------

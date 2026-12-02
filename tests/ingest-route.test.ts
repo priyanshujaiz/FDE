@@ -10,6 +10,9 @@ vi.mock("@/lib/api/rate-limit", () => ({
   hitRateLimit: (...a: unknown[]) => hitRateLimit(...a),
 }));
 
+const deliveriesForLead = vi.fn(async (): Promise<{ event: string; status: string }[]> => []);
+vi.mock("@/lib/webhooks/deliveries", () => ({ deliveriesForLead: () => deliveriesForLead() }));
+
 const { POST } = await import("../app/api/ingest/route");
 
 const lead = (o: Partial<Lead> = {}): Lead =>
@@ -43,6 +46,13 @@ describe("POST /api/ingest", () => {
     expect(Object.keys(b)).toEqual(["lead_id", "status", "extracted", "enrichment", "routing_reason", "duplicate"]);
     expect(b).toMatchObject({ lead_id: "lead-1", status: "AUTO_QUALIFIED", duplicate: false });
     expect(processLead).toHaveBeenCalledWith({ source: "email", channel: "api", rawText: valid.raw_text, externalId: null });
+  });
+
+  it("reports the outbound webhook state when the lead has a delivery", async () => {
+    processLead.mockResolvedValue({ action: "processed", lead: lead() });
+    deliveriesForLead.mockResolvedValueOnce([{ event: "lead.auto_qualified", status: "pending" }]);
+    const b = await (await post(valid)).json();
+    expect(b.webhook).toEqual({ event: "lead.auto_qualified", status: "queued" });
   });
 
   it("200 + duplicate:true for an existing completed lead", async () => {

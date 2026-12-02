@@ -32,6 +32,7 @@ describe.skipIf(!RUN)("review workflow", async () => {
   const { getLeadDetail, listLeads } = await import("../../lib/leads/queries");
   const { and, eq, inArray } = await import("drizzle-orm");
 
+  const noop = async () => {}; // never POST webhooks from tests
   const tag = `itest-${crypto.randomUUID()}`;
   const created: string[] = [];
   async function seed(o: Partial<typeof leads.$inferInsert> = {}) {
@@ -71,7 +72,7 @@ describe.skipIf(!RUN)("review workflow", async () => {
 
   it("approve race: two simultaneous approvals -> one wins, the other gets 409 + current status", async () => {
     const id = await seed();
-    const [a, b] = await Promise.allSettled([approveLead(id, null), approveLead(id, "me too")]);
+    const [a, b] = await Promise.allSettled([approveLead(id, null, noop), approveLead(id, "me too", noop)]);
     const ok = [a, b].filter((r) => r.status === "fulfilled");
     const bad = [a, b].filter((r) => r.status === "rejected") as PromiseRejectedResult[];
     expect(ok).toHaveLength(1);
@@ -89,13 +90,13 @@ describe.skipIf(!RUN)("review workflow", async () => {
     expect(await rejectLead(id, "junk")).toMatchObject({ status: "REJECTED", before: "FAILED" });
     const [row] = await db.select().from(leads).where(eq(leads.id, id));
     expect(row.reviewNote).toBe("junk");
-    expect((await caught(approveLead(id, null))).status).toBe(409);
+    expect((await caught(approveLead(id, null, noop))).status).toBe(409);
     expect((await caught(editLead(id, { budget: "$1k" }))).status).toBe(409);
   });
 
   it("cannot approve an AUTO_QUALIFIED lead", async () => {
     const id = await seed({ status: "AUTO_QUALIFIED" });
-    expect(await caught(approveLead(id, null))).toMatchObject({ status: 409, extra: { current_status: "AUTO_QUALIFIED" } });
+    expect(await caught(approveLead(id, null, noop))).toMatchObject({ status: 409, extra: { current_status: "AUTO_QUALIFIED" } });
   });
 
   it("edit: stored separately, re-enriches on email change, recommendation only, status unchanged", async () => {
@@ -147,7 +148,7 @@ describe.skipIf(!RUN)("review workflow", async () => {
   });
 
   it("404 for unknown leads", async () => {
-    expect((await caught(approveLead(crypto.randomUUID(), null))).status).toBe(404);
+    expect((await caught(approveLead(crypto.randomUUID(), null, noop))).status).toBe(404);
   });
 
   it("list: search is case-insensitive and LIKE wildcards are literal", async () => {

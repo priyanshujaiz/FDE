@@ -1,5 +1,6 @@
 import type { Lead } from "../db/schema";
 import { processLead } from "../pipeline/process";
+import { deliveriesForLead } from "../webhooks/deliveries";
 import { clientIp, hitRateLimit } from "./rate-limit";
 import { toLeadPayload } from "./serialize";
 import { parseIngestBody, readJsonBody } from "./validate";
@@ -59,9 +60,16 @@ export async function handleIngest(req: Request, channel: Lead["channel"], scope
         { ...rlHeaders, "Retry-After": "5" },
       );
     }
+    // Outbound webhook state (queued/sent/skipped...), only when this lead has one.
+    const [delivery] = await deliveriesForLead(lead.id).catch(() => []);
     return json(
       action === "processed" ? 201 : 200,
-      { ...toLeadPayload(lead), duplicate, ...(action === "retried" ? { retried: true } : {}) },
+      {
+        ...toLeadPayload(lead),
+        duplicate,
+        ...(action === "retried" ? { retried: true } : {}),
+        ...(delivery ? { webhook: { event: delivery.event, status: delivery.status === "pending" ? "queued" : delivery.status } } : {}),
+      },
       rlHeaders,
     );
   } catch (err) {

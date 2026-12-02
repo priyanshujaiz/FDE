@@ -4,6 +4,7 @@ import { logEvents, type EventInput } from "../db/events";
 import { acquireLead, LeaseLostError, saveLeased, type LeadInput } from "../db/leads";
 import type { FailedStage, Lead } from "../db/schema";
 import { dbPace } from "../llm/pace";
+import { triggerWebhook } from "../webhooks/deliveries";
 import { extractLead, type ExtractionResult } from "./extract";
 import { defaultProviders } from "./providers";
 import { hasLetters, route } from "./route";
@@ -30,12 +31,15 @@ export type ProcessResult = { action: ProcessAction; lead: Lead; failure?: Proce
 export type PipelineDeps = {
   extract: (rawText: string, source: string) => Promise<ExtractionResult>;
   enrich: (e: Pick<ExtractedLead, "email" | "company_domain">) => Promise<EnrichmentResult>;
+  /** Outbound webhook trigger (Phase 8). Injected so tests never POST anywhere. */
+  notify: (leadId: string, event: "lead.auto_qualified") => Promise<void>;
 };
 
 // Production wiring: every LLM call goes through the shared pace limiter (P2).
 const defaultDeps: PipelineDeps = {
   extract: (t, s) => extractLead(t, s, { providers: defaultProviders, now: Date.now, pace: dbPace }),
   enrich: liveEnrich,
+  notify: triggerWebhook,
 };
 
 // R6: an event's status is whether the OPERATION completed ("ok"), not whether
@@ -252,18 +256,18 @@ async function runPipeline(lead: Lead, action: ProcessAction, deps: PipelineDeps
     await logEvents(lead.id, [
       { stage: "routing", status: "ok", detail: { status: r.status, rule: r.rule, reasons: r.reasons, checks: r.checks } },
     ]);
-    // Phase 8: AUTO_QUALIFIED triggers the outbound webhook here.
-    return {
-      action,
-      lead: await save({
-        status: r.status,
-        routingReason: r.reasons.join("; "),
-        routingChecks: r.checks,
-        stage: "completed",
-        failedStage: null,
-        ...release,
-      }),
-    };
+    const finalLead = await save({
+      status: r.status,
+      routingReason: r.reasons.join("; "),
+      routingChecks: r.checks,
+      stage: "completed",
+      failedStage: null,
+      ...release,
+    });
+    // Outbound webhook (W1): the delivery row is persisted now; the POST runs
+    // in the background so callers are never held up by a slow receiver.
+    if (finalLead.status === "AUTO_QUALIFIED") await deps.notify(finalLead.id, "lead.auto_qualified");
+    return { action, lead: finalLead };
   } catch (err) {
     if (err instanceof LeaseLostError) {
       // A newer run owns the lead now; we must not write anything to it.

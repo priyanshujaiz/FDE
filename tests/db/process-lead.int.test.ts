@@ -76,6 +76,7 @@ describe.skipIf(!RUN)("processLead (persistence, retries, leases)", async () => 
     const d = {
       extract: vi.fn(typeof extract === "function" ? extract : async () => extract),
       enrich: vi.fn(typeof enrich === "function" ? enrich : async () => enrich),
+      notify: vi.fn(async () => {}), // never POST from tests
     };
     return d as typeof d & PipelineDeps;
   };
@@ -100,6 +101,8 @@ describe.skipIf(!RUN)("processLead (persistence, retries, leases)", async () => 
     expect(r.lead.routingChecks).toMatchObject({ identity_path: "email_mx" });
     const stages = (await events(r.lead.id)).map((e) => e.stage);
     expect(stages).toEqual(["received", "llm_attempt", "validation", "enrichment_dns", "enrichment_http", "routing"]);
+
+    expect(d.notify).toHaveBeenCalledExactlyOnceWith(r.lead.id, "lead.auto_qualified");
 
     // Resubmit: duplicate, no second LLM/enrichment call.
     const again = await processLead(input("happy"), d);
@@ -176,6 +179,7 @@ describe.skipIf(!RUN)("processLead (persistence, retries, leases)", async () => 
         leadId = row.id;
         return okExtraction;
       },
+      notify: async () => {},
       enrich: async () => {
         // Another worker re-claims the lead while we are enriching.
         await db.update(leads).set({ leaseToken: "someone-else" }).where(eq(leads.id, leadId));
