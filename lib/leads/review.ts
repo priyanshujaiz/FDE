@@ -9,18 +9,11 @@ import { enrichmentEvents, processLead, type ProcessResult } from "../pipeline/p
 import { route } from "../pipeline/route";
 import { INTENTS, NULLABLE_FIELDS, SAFE_FALLBACK, URGENCIES, type ExtractedLead } from "../pipeline/schema";
 
+import { ReviewError } from "./errors";
+
 const REVIEWER = "anonymous"; // no auth: identity cannot be verified (U5)
 
-export class ReviewError extends Error {
-  constructor(
-    public status: 400 | 404 | 409,
-    public code: string,
-    message: string,
-    public extra: Record<string, unknown> = {},
-  ) {
-    super(message);
-  }
-}
+export { ReviewError };
 
 export type AllowedActions = { edit: boolean; approve: boolean; reject: boolean; retry: boolean };
 

@@ -28,7 +28,7 @@ const freshEnrichment = (domain: string): EnrichmentResult => ({
 describe.skipIf(!RUN)("review workflow", async () => {
   const { db } = await import("../../lib/db/client");
   const { leads, leadEvents } = await import("../../lib/db/schema");
-  const { editLead, approveLead, rejectLead, retryLead, ReviewError } = await import("../../lib/leads/review");
+  const { editLead, approveLead, rejectLead, retryLead } = await import("../../lib/leads/review");
   const { getLeadDetail, listLeads } = await import("../../lib/leads/queries");
   const { and, eq, inArray } = await import("drizzle-orm");
 
@@ -60,7 +60,7 @@ describe.skipIf(!RUN)("review workflow", async () => {
     try {
       await p;
     } catch (e) {
-      return e as InstanceType<typeof ReviewError>;
+      return e as { status: number; extra: Record<string, unknown> };
     }
     throw new Error("expected rejection");
   };
