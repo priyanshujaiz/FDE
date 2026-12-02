@@ -14,12 +14,17 @@ export class TtlCache<T> {
   ) {}
 
   async get(key: string, compute: () => Promise<T>): Promise<T> {
+    return (await this.lookup(key, compute)).value;
+  }
+
+  /** Like get(), but also says whether the value was reused (cache hit or shared in-flight lookup). */
+  async lookup(key: string, compute: () => Promise<T>): Promise<{ value: T; hit: boolean }> {
     const hit = this.store.get(key);
-    if (hit && hit.expires > this.now()) return hit.value;
+    if (hit && hit.expires > this.now()) return { value: hit.value, hit: true };
     if (hit) this.store.delete(key);
 
     const pending = this.inflight.get(key);
-    if (pending) return pending;
+    if (pending) return { value: await pending, hit: true };
 
     const p = compute()
       .then((value) => {
@@ -32,7 +37,7 @@ export class TtlCache<T> {
       })
       .finally(() => this.inflight.delete(key));
     this.inflight.set(key, p);
-    return p;
+    return { value: await p, hit: false };
   }
 }
 

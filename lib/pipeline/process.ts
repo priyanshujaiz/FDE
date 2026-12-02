@@ -33,8 +33,10 @@ function enrichmentEvents(r: EnrichmentResult): EventInput[] {
     ? {
         stage: "enrichment_dns",
         status: DNS_TECH_FAILURE.has(r.dns.outcome) ? "error" : "ok",
-        durationMs: r.dns.duration_ms,
+        // A cache hit took ~0ms now; the original lookup time is kept in detail.
+        durationMs: r.dns.cached ? 0 : r.dns.duration_ms,
         detail: {
+          ...(r.dns.cached ? { cached: true, original_duration_ms: r.dns.duration_ms } : {}),
           domain: r.dns.domain,
           result: r.dns.outcome,
           email_dns: r.detail.email_dns,
@@ -50,8 +52,9 @@ function enrichmentEvents(r: EnrichmentResult): EventInput[] {
     ? {
         stage: "enrichment_http",
         status: HTTP_TECH_FAILURE.has(r.website.outcome) ? "error" : "ok",
-        durationMs: r.website.duration_ms,
+        durationMs: r.website.cached ? 0 : r.website.duration_ms,
         detail: {
+          ...(r.website.cached ? { cached: true, original_duration_ms: r.website.duration_ms } : {}),
           domain: r.website.domain,
           result: r.website.outcome,
           live: r.website.live,

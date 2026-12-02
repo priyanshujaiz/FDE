@@ -13,6 +13,8 @@ export type MxResult = {
   attempts: number;
   error?: string;
   duration_ms: number;
+  /** True when this result was reused from the per-instance cache. */
+  cached?: boolean;
 };
 
 // Definitive answers are never retried; only these are (E4).
@@ -111,7 +113,8 @@ const mxCache = new TtlCache<MxResult>((r) =>
     : config.enrich.cacheOkMs,
 );
 
-export const lookupMxCached = (domain: string) => {
+export const lookupMxCached = async (domain: string): Promise<MxResult> => {
   const d = cacheKey(domain);
-  return mxCache.get(`mx:${d}`, () => lookupMx(d));
+  const { value, hit } = await mxCache.lookup(`mx:${d}`, () => lookupMx(d));
+  return hit ? { ...value, cached: true } : value;
 };

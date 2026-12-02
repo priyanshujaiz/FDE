@@ -180,6 +180,13 @@ describe("TtlCache", () => {
     expect(compute).toHaveBeenCalledTimes(2);
   });
 
+  it("reports whether a value was reused (for an honest audit trace)", async () => {
+    const cache = new TtlCache<string>(() => 100);
+    const compute = async () => "v";
+    expect(await cache.lookup("k", compute)).toEqual({ value: "v", hit: false });
+    expect(await cache.lookup("k", compute)).toEqual({ value: "v", hit: true });
+  });
+
   it("does not cache a thrown lookup", async () => {
     const cache = new TtlCache<string>(() => 100);
     await expect(cache.get("k", async () => { throw new Error("x"); })).rejects.toThrow("x");
