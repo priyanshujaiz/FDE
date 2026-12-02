@@ -159,3 +159,51 @@ The trail can therefore tell "this lead failed a check" apart from "our system h
   - **Lead export:** `/api/leads/export` uses the **same filter function** as the table, so it exports exactly the current view, across all pages (up to 5,000 rows). It uses the reviewer-corrected values with an `edited` flag, and `raw_text` is the last column.
   - **Batch export:** `/api/batches/:id/export` gives one CSV line per batch row.
   - **CSV safety:** standard quoting, a UTF-8 BOM, and any text cell starting with `= + - @`, tab or CR prefixed with `'`. A live lead whose message began with `=HYPERLINK(...)` was exported as `'=HYPERLINK(...`.
+
+## Adversarial testing (Phase 9)
+
+`npm run adversarial -- --target prod --load` is a committed 67-case suite covering:
+- malformed API input
+- hostile Unicode
+- prompt injection and hallucination traps
+- SSRF, including a live DNS-rebinding domain
+- concurrency, CSV and export
+- security headers, cross-site requests and secrets in the bundle
+- a 50-row CSV load test
+
+It writes [`docs/adversarial-report.md`](docs/adversarial-report.md). Every record it creates is registered in `test_runs`. Cleanup deletes only registered records that still carry the run's unique tag and were created during the run; anything else it refuses.
+
+- **Results:**
+  - Before fixes: 56/66 locally.
+  - After fixes: 66/66 locally, and **66/67 on production** (2026-12-02).
+  - The one production miss, E1: a single 429 that came, most likely, from the suite re-sending a request after a client-side network error. Re-run with retries disabled, it passed twice (`201:1, 202:19`, one lead).
+- **Bugs it found, each fixed in its own commit:**
+  1. A NUL byte in `raw_text` caused a **500**, because Postgres can't store it. Text is now cleaned at the shared validator.
+  2. A lead whose domain **resolves to 127.0.0.1 or cloud metadata** was AUTO_QUALIFIED: nip.io's wildcard DNS gave it MX records. A website check blocked by the SSRF guard is now a review reason.
+  3. **The 50-row load test stalled after 24 rows.** Gemini's free tier is **20 requests/day** (verified from its `QuotaFailure`), and its 429 asked us to retry in about 20 h. Extraction used the *longest* retry hint across providers, which parked rows for hours. Now the **earliest** recovery wins, and a provider whose 429 asks for more than 2 minutes goes on a shared **cooldown** so it isn't called every minute. After the fix: **50/50 rows in 484 s (6.2 rows/min)**, peak 3 rows processing at once, 14 rate-limited attempts that recovered, about 920 tokens per lead, all on Groq. Groq's 8k tokens/min is the throughput ceiling.
+  4. The suite's own cleanup left **orphans**: leads created *by* a batch weren't owned. Cleanup now follows owned batches to their leads, with the same tag and time checks. The 56 orphans were removed only after explicit adoption (unique tag, `csv` channel, suite-generated `external_id`).
+- **Hardening added:**
+  - Obfuscated emails (`jane at acme dot com`, `[at]`/`[dot]`) are recovered from a de-obfuscated *copy* of the text.
+  - International domains are validated and enriched via punycode.
+  - CSP, `X-Frame-Options: DENY`, `nosniff`, Referrer-Policy and Permissions-Policy. A browser check found zero CSP violations, and an `<img onerror>`/`<script>` payload rendered as text.
+  - `proxy.ts` returns **403** for cross-site browser requests (Sec-Fetch-Site/Origin) to state-changing APIs. CORS alone wouldn't stop a plain HTML form posting a CSV. `/api/ingest` stays server-to-server and relies on requiring `application/json`.
+  - **Rate-limit IPs:** forwarding headers are trusted only on Vercel. In production, spoofed `X-Forwarded-For` values did not escape the limit.
+  - `/api/health` reports DB latency, LLM budgets, cooldowns, webhook state and the commit, with no secrets. The dashboard shows a banner when the daily LLM budget is spent. `llm_usage` is pruned after 2 days.
+  - Secret scan: 0 of 3 server secrets in 9 browser chunks. `npm audit` finds 0 vulnerabilities in the packages the deployed app runs on. The 4 moderate findings are in `drizzle-kit`'s dev-only tooling, and the proposed "fix" downgrades it.
+- **Known limitations:**
+  - The LLM is not perfectly deterministic even at temperature 0: an odd-looking domain was occasionally not extracted.
+  - When Groq's per-minute budget is full and Gemini is on cooldown, synchronous API leads go to NEEDS_REVIEW as "LLM unavailable". They're saved and can be retried, but aren't extracted at that moment. CSV rows wait and retry instead.
+  - The suite paces itself between LLM cases so it tests logic, not quota.
+
+## With two more weeks
+
+1. **Authentication and roles** (SSO). This gives real reviewer identity, protects webhook settings, and moves the audit log from "who knows" to "who did it".
+2. **A durable job runner** (Upstash QStash or cron) for batch rows and webhook retries, replacing `after()` plus the browser-tab driver. That also makes automatic retries possible hours later.
+3. **HMAC-signed webhooks**, with a per-destination secret shown once.
+4. **A paid or pooled LLM quota.** Free tiers cap throughput at about 6 leads/min. Paid tiers raise that, more providers add fallback capacity, and a per-tenant budget stops one user starving another.
+5. **An evaluation set:** a few hundred labelled leads to measure extraction accuracy and routing precision and recall per prompt or model change, run in CI.
+6. **Optimistic concurrency** (a version column) for reviewer edits, which are last-write-wins today.
+7. **A nonce-based CSP**, so `'unsafe-inline'` can go, and sliding-window rate limits in Redis.
+8. **Streaming export** beyond 5,000 rows, and an export of the audit trail.
+9. **Observability:** structured logs, traces per lead, and alerts on webhook failures, cooldowns and a stalled batch.
+10. **Better enrichment:** SMTP/catch-all checks, parking detection from page content, and company data such as size and industry.
