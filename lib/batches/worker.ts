@@ -1,7 +1,7 @@
 import { and, asc, eq, sql } from "drizzle-orm";
 import { config } from "../config";
 import { db, sqlClient } from "../db/client";
-import { batches, batchRows, type Batch, type BatchRow, type Lead } from "../db/schema";
+import { batches, batchRows, leads, type Batch, type BatchRow, type Lead } from "../db/schema";
 import { budgetState } from "../llm/pace";
 import { processLead, type ProcessResult } from "../pipeline/process";
 import type { ParsedRow } from "./parse";
@@ -379,3 +379,25 @@ export async function listBatches(limit = 10) {
 }
 
 
+
+export const BATCH_EXPORT_COLUMNS = [
+  "row_number", "external_id", "source", "state", "error", "attempts", "duplicate_of_row",
+  "lead_id", "result_status", "contact_name", "email", "company_name", "intent", "confidence_score", "routing_reason", "raw_text",
+] as const;
+
+/** X3: one CSV line per batch row, joined to its lead (reviewer edits win). */
+export async function exportBatchRows(batchId: string) {
+  const { rows } = await db.execute<Record<(typeof BATCH_EXPORT_COLUMNS)[number], unknown>>(sql`
+    select r.row_number, r.external_id, r.source, r.state, r.error, r.attempts, r.duplicate_of_row,
+      r.lead_id, coalesce(l.status, r.result_status) as result_status,
+      coalesce(l.extracted_edited, l.extracted)->>'contact_name' as contact_name,
+      coalesce(l.extracted_edited, l.extracted)->>'email' as email,
+      coalesce(l.extracted_edited, l.extracted)->>'company_name' as company_name,
+      coalesce(l.extracted_edited, l.extracted)->>'intent' as intent,
+      (coalesce(l.extracted_edited, l.extracted)->>'confidence_score')::float as confidence_score,
+      l.routing_reason, r.raw_text
+    from ${batchRows} r left join ${leads} l on l.id = r.lead_id
+    where r.batch_id = ${batchId}
+    order by r.row_number`);
+  return rows.map((r) => BATCH_EXPORT_COLUMNS.map((c) => r[c]));
+}
