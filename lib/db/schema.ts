@@ -6,6 +6,7 @@ import {
   jsonb,
   pgTable,
   primaryKey,
+  uniqueIndex,
   text,
   timestamp,
 } from "drizzle-orm/pg-core";
@@ -122,3 +123,77 @@ export type EventStage = (typeof EVENT_STAGES)[number];
 export type EventStatus = (typeof EVENT_STATUSES)[number];
 export type PipelineStage = (typeof PIPELINE_STAGES)[number];
 export type FailedStage = (typeof FAILED_STAGES)[number];
+
+// ---- Shared LLM pace limiter (P2) -------------------------------------------
+// One row per provider per minute. Every LLM call (API, UI, CSV) reserves a
+// request + estimated tokens here first, so all instances share one budget.
+export const llmUsage = pgTable(
+  "llm_usage",
+  {
+    provider: text("provider").notNull(),
+    windowStart: timestamp("window_start", { withTimezone: true }).notNull(),
+    requests: integer("requests").notNull().default(0),
+    tokens: integer("tokens").notNull().default(0),
+  },
+  (t) => [primaryKey({ columns: [t.provider, t.windowStart] })],
+);
+
+// ---- CSV batches (Phase 7) ----------------------------------------------------
+export const BATCH_STATUSES = ["processing", "completed", "completed_with_errors"] as const;
+// Row states are separate from lead business statuses.
+export const ROW_STATES = [
+  "pending", "processing", "retry_wait", "done", "duplicate", "duplicate_in_file", "invalid", "failed",
+] as const;
+
+export const batches = pgTable(
+  "batches",
+  {
+    id: text("id").primaryKey(),
+    filename: text("filename").notNull(),
+    totalRows: integer("total_rows").notNull(),
+    status: text("status", { enum: BATCH_STATUSES }).notNull().default("processing"),
+    // Driver lease: only one worker (after() or a browser tick) drives a batch at a
+    // time, which keeps per-batch concurrency at exactly 3.
+    driverToken: text("driver_token"),
+    driverUntil: timestamp("driver_until", { withTimezone: true }),
+    // When every provider's budget is spent, the driver records when it resumes.
+    pausedUntil: timestamp("paused_until", { withTimezone: true }),
+    lastActivityAt: timestamp("last_activity_at", { withTimezone: true }).notNull().defaultNow(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+  },
+  (t) => [index("batches_created_at_idx").on(t.createdAt.desc()), index("batches_status_idx").on(t.status)],
+);
+
+export const batchRows = pgTable(
+  "batch_rows",
+  {
+    id: text("id").primaryKey(),
+    batchId: text("batch_id").notNull().references(() => batches.id, { onDelete: "cascade" }),
+    rowNumber: integer("row_number").notNull(), // 1-based data row (header excluded)
+    externalId: text("external_id"),
+    source: text("source"),
+    rawText: text("raw_text"),
+    contentHash: text("content_hash"),
+    state: text("state", { enum: ROW_STATES }).notNull(),
+    error: text("error"),
+    attempts: integer("attempts").notNull().default(0),
+    // [{ attempt, at, outcome, error, retry_in_ms }] kept across retries.
+    history: jsonb("history").notNull().default([]),
+    nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }),
+    leaseToken: text("lease_token"),
+    lockedAt: timestamp("locked_at", { withTimezone: true }),
+    duplicateOfRow: integer("duplicate_of_row"),
+    leadId: text("lead_id").references(() => leads.id, { onDelete: "set null" }),
+    resultStatus: text("result_status"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+  },
+  (t) => [
+    uniqueIndex("batch_rows_batch_row_idx").on(t.batchId, t.rowNumber),
+    index("batch_rows_claim_idx").on(t.batchId, t.state, t.nextAttemptAt),
+  ],
+);
+
+export type Batch = typeof batches.$inferSelect;
+export type BatchRow = typeof batchRows.$inferSelect;
+export type RowState = (typeof ROW_STATES)[number];
