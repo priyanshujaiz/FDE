@@ -137,6 +137,15 @@ describe("route: R1 free email / domain consistency", () => {
   );
 });
 
+describe("route: suspicious infrastructure", () => {
+  it("a company domain resolving to a private address is never auto-qualified, even with valid MX", () => {
+    const r = route(input({ en: { website_live: false, website_status_code: null }, d: { website_outcome: "blocked" } }));
+    expect(r.status).toBe("NEEDS_REVIEW");
+    expect(r.checks.website_blocked).toBe(true);
+    expect(r.reasons).toEqual(["Company domain resolves to a private or reserved address"]);
+  });
+});
+
 describe("route: R3 conservative rejection", () => {
   it("low-confidence spam goes to review, never rejected or qualified", () => {
     const r = route(input({ x: { intent: "SPAM", confidence_score: 0.3 } }));

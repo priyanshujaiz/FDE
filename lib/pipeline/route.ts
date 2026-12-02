@@ -30,6 +30,8 @@ export type RoutingChecks = {
   website_matches_email_domain: boolean;
   identity_path: "email_mx" | "website_fallback" | null;
   identity_ok: boolean;
+  /** The company domain resolves into private/reserved address space (SSRF guard). */
+  website_blocked: boolean;
 };
 
 export type RouteRule =
@@ -113,6 +115,7 @@ export function route(input: RouteInput): RouteResult {
     website_matches_email_domain: websiteMatches,
     identity_path: identityPath,
     identity_ok: identityPath !== null,
+    website_blocked: d?.website_outcome === "blocked",
   };
   const out = (status: RoutedStatus, rule: RouteRule, reasons: string[]): RouteResult => ({
     status,
@@ -166,8 +169,13 @@ export function route(input: RouteInput): RouteResult {
     }
   }
 
+  // A legitimate company website never resolves to 127.0.0.1 / 10.x / cloud
+  // metadata. Found by the adversarial suite: such a lead (with MX via a wildcard
+  // DNS service like nip.io) was AUTO_QUALIFIED even though its site was blocked.
+  if (checks.website_blocked) reasons.push("Company domain resolves to a private or reserved address");
+
   // Website context for the reviewer whenever identity wasn't established.
-  if (!checks.identity_ok && d?.website_outcome && !websiteLive) {
+  if (!checks.identity_ok && d?.website_outcome && d.website_outcome !== "blocked" && !websiteLive) {
     const status = en?.website_status_code;
     const why =
       d.website_outcome === "ok" && status ? `HTTP ${status}` : WEBSITE_REASON[d.website_outcome];
