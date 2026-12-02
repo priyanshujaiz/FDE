@@ -21,6 +21,8 @@ export class ProviderError extends Error {
     public status?: number,
     /** Raw model output if the provider returned it with the error. */
     public output?: string,
+    /** How long the provider (or our pace limiter) asked us to wait. */
+    public retryAfterMs?: number,
   ) {
     super(message);
   }
@@ -30,7 +32,22 @@ export class ProviderError extends Error {
   }
 }
 
-export type ProviderResult = { text: string; model: string };
+/** tokens: total billed tokens from the provider's usage report (prompt + completion + reasoning). */
+export type ProviderResult = { text: string; model: string; tokens?: number };
+
+/** Retry-After as seconds or HTTP date, or Google's RetryInfo "12.5s" in the error body. */
+export function parseRetryAfter(header: string | null, body?: unknown): number | undefined {
+  if (header) {
+    const secs = Number(header);
+    if (Number.isFinite(secs) && secs >= 0) return Math.round(secs * 1000);
+    const date = Date.parse(header);
+    if (!Number.isNaN(date)) return Math.max(0, date - Date.now());
+  }
+  const details = (body as { error?: { details?: { retryDelay?: string }[] } })?.error?.details;
+  const delay = details?.find((d) => typeof d.retryDelay === "string")?.retryDelay;
+  const m = delay?.match(/^([\d.]+)s$/);
+  return m ? Math.round(Number(m[1]) * 1000) : undefined;
+}
 export type ProviderFn = (messages: ChatMessage[], timeoutMs: number) => Promise<ProviderResult>;
 
 function kindForStatus(status: number): ProviderErrorKind {
@@ -58,10 +75,11 @@ async function post(url: string, headers: Record<string, string>, body: unknown,
 }
 
 type ErrorBody = { error?: { message?: string; code?: string; failed_generation?: string }; _raw?: string };
-type GroqBody = ErrorBody & { choices?: { message?: { content?: unknown } }[] };
+type GroqBody = ErrorBody & { choices?: { message?: { content?: unknown } }[]; usage?: { total_tokens?: number } };
 type GeminiBody = ErrorBody & {
   candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
   promptFeedback?: { blockReason?: string };
+  usageMetadata?: { totalTokenCount?: number };
 };
 
 // Non-JSON bodies (e.g. an HTML gateway error page) are kept as a short snippet.
@@ -103,11 +121,11 @@ export const groq: ProviderFn = async (messages, timeoutMs) => {
     if (body?.error?.code === "json_validate_failed") {
       throw new ProviderError("output_invalid", msg, res.status, body?.error?.failed_generation);
     }
-    throw new ProviderError(kindForStatus(res.status), msg, res.status);
+    throw new ProviderError(kindForStatus(res.status), msg, res.status, undefined, parseRetryAfter(res.headers.get("retry-after"), body));
   }
   const text = body?.choices?.[0]?.message?.content;
   if (typeof text !== "string" || !text.trim()) throw new ProviderError("empty", "no content", res.status);
-  return { text, model };
+  return { text, model, tokens: body?.usage?.total_tokens };
 };
 
 export const gemini: ProviderFn = async (messages, timeoutMs) => {
@@ -141,14 +159,14 @@ export const gemini: ProviderFn = async (messages, timeoutMs) => {
     const msg = body?.error?.message ?? body?._raw ?? res.statusText;
     // Gemini reports a bad key as 400 INVALID_ARGUMENT, not 401.
     const kind = /api key/i.test(msg) ? "auth" : kindForStatus(res.status);
-    throw new ProviderError(kind, msg, res.status);
+    throw new ProviderError(kind, msg, res.status, undefined, parseRetryAfter(res.headers.get("retry-after"), body));
   }
   const text = body?.candidates?.[0]?.content?.parts?.map((p) => p.text ?? "").join("");
   if (typeof text !== "string" || !text.trim()) {
     const reason = body?.candidates?.[0]?.finishReason ?? body?.promptFeedback?.blockReason ?? "no content";
     throw new ProviderError("empty", String(reason), res.status);
   }
-  return { text, model };
+  return { text, model, tokens: body?.usageMetadata?.totalTokenCount };
 };
 
 export const defaultProviders: Record<ProviderName, ProviderFn> = { groq, gemini };
