@@ -88,4 +88,10 @@ describe("parseIngestBody", () => {
   it("accepts exactly 5000 characters", () => {
     expect(parseIngestBody({ raw_text: "a".repeat(5_000), source: "form" }).ok).toBe(true);
   });
+
+  it("strips NUL bytes and repairs lone surrogates (Postgres can't store NUL; found by the adversarial suite)", () => {
+    const r = parseIngestBody({ source: "email", raw_text: "a\u0000b \ud800 c \u202Ed" });
+    expect(r).toEqual({ ok: true, value: { source: "email", rawText: "ab \uFFFD c \u202Ed", externalId: null } });
+    expect(parseIngestBody({ source: "email", raw_text: "\u0000\u0000 " })).toMatchObject({ ok: false });
+  });
 });

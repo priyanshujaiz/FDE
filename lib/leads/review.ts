@@ -4,6 +4,7 @@ import { enrich as liveEnrich, type Enrichment, type EnrichmentDetail, type Enri
 import { db } from "../db/client";
 import { logEvents } from "../db/events";
 import { leads, type Lead } from "../db/schema";
+import { sanitizeText } from "../api/validate";
 import { normalizeDomain } from "../pipeline/postprocess";
 import { enrichmentEvents, processLead, type ProcessResult } from "../pipeline/process";
 import { route } from "../pipeline/route";
@@ -47,11 +48,10 @@ const conflict = (lead: Pick<Lead, "status">, action: string) =>
 // ---- Edits (U2/U3) ---------------------------------------------------------
 
 const EMAIL_RE = /^[a-z0-9._%+-]+@([a-z0-9-]+\.)+[a-z]{2,}$/i;
+// Reviewer text is untrusted too: same NUL/surrogate cleanup as ingest, then trim + cap.
+const cleanText = (max: number) => z.string().transform(sanitizeText).pipe(z.string().trim().max(max));
 const optText = (max: number) =>
-  z
-    .string()
-    .trim()
-    .max(max)
+  cleanText(max)
     .nullable()
     .transform((v) => (v ? v : null));
 
@@ -64,7 +64,7 @@ export const EditSchema = z
     intent: z.enum(INTENTS),
     urgency: z.enum(URGENCIES),
     budget: optText(100),
-    summary: z.string().trim().min(1, "must not be empty").max(1000),
+    summary: z.string().transform(sanitizeText).pipe(z.string().trim().min(1, "must not be empty").max(1000)),
   })
   .partial()
   .strict()

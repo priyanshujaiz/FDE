@@ -52,6 +52,17 @@ export async function readJsonBody(req: Request, maxBytes = config.api.maxBodyBy
 
 export type IngestInput = { source: Lead["source"]; rawText: string; externalId: string | null };
 
+const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/**
+ * Make untrusted text storable. Postgres `text` cannot hold NUL (a raw \u0000
+ * used to crash the insert with a 500), and unpaired UTF-16 surrogates are not
+ * valid Unicode. Everything else (RTL marks, zero-width chars, emoji) is kept.
+ */
+export function sanitizeText(s: string): string {
+  return s.replace(/\u0000/g, "").replace(LONE_SURROGATE, "\uFFFD");
+}
+
 /** Field validation for POST /api/ingest. raw_text is checked first (PS 2.1). */
 export function parseIngestBody(body: unknown): Result<IngestInput> {
   if (typeof body !== "object" || body === null || Array.isArray(body)) {
@@ -65,10 +76,11 @@ export function parseIngestBody(body: unknown): Result<IngestInput> {
   if (typeof b.raw_text !== "string") {
     return fail(400, "invalid_type", "raw_text must be a string", "raw_text");
   }
-  if (b.raw_text.trim() === "") {
+  const rawText = sanitizeText(b.raw_text);
+  if (rawText.trim() === "") {
     return fail(400, "empty_field", "raw_text must not be empty", "raw_text");
   }
-  if (b.raw_text.length > config.api.maxRawTextChars) {
+  if (rawText.length > config.api.maxRawTextChars) {
     return fail(413, "raw_text_too_long", `raw_text must be at most ${config.api.maxRawTextChars} characters`, "raw_text");
   }
 
@@ -86,8 +98,8 @@ export function parseIngestBody(body: unknown): Result<IngestInput> {
     if (typeof b.external_id !== "string" || b.external_id.length > config.api.maxExternalIdChars) {
       return fail(400, "invalid_value", `external_id must be a string of at most ${config.api.maxExternalIdChars} characters`, "external_id");
     }
-    externalId = b.external_id;
+    externalId = sanitizeText(b.external_id);
   }
 
-  return { ok: true, value: { source: b.source as Lead["source"], rawText: b.raw_text, externalId } };
+  return { ok: true, value: { source: b.source as Lead["source"], rawText, externalId } };
 }
