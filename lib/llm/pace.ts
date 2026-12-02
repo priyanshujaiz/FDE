@@ -23,6 +23,12 @@ export type { PaceFn, PaceTicket } from "./pace-types";
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function tryReserve(provider: ProviderName, est: number) {
+  // G6: occasionally prune old windows; only today's rows matter for the caps.
+  if (Math.random() < 0.02) {
+    db.execute(sql`delete from llm_usage where window_start < now() - interval '2 days'`).catch((e) =>
+      console.error("[pace] prune failed", e),
+    );
+  }
   const { rpm, tpm, rpd } = config.llm.limits[provider];
   const { rows } = await db.execute<{ window_start: string }>(sql`
     with today as (
@@ -55,6 +61,7 @@ export async function budgetState(provider: ProviderName) {
   return {
     provider,
     available: !dayExhausted && !minuteExhausted,
+    dailyExhausted: dayExhausted,
     resetInMs: dayExhausted ? r.reset_day_ms : minuteExhausted ? r.reset_minute_ms : 0,
     reason: dayExhausted ? "daily request cap" : minuteExhausted ? "per-minute request/token budget" : null,
     usage: { minute_requests: r.minute_requests, minute_tokens: r.minute_tokens, day_requests: r.day_requests },

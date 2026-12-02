@@ -3,6 +3,7 @@
 import { Inbox } from "lucide-react";
 import { useDashboardParams } from "@/lib/client/hooks";
 import { BatchDrawer } from "./batch-drawer";
+import { BudgetBanner } from "./budget-banner";
 import { IntakePanel } from "./intake-panel";
 import { LeadDrawer } from "./lead-drawer";
 import { LeadsView } from "./leads-view";
@@ -27,6 +28,7 @@ export function Dashboard() {
           <WebhookSettingsDialog />
         </div>
       </header>
+      <BudgetBanner />
 
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         <aside className="shrink-0 border-b bg-sidebar p-4 lg:w-[340px] lg:overflow-y-auto lg:border-r lg:border-b-0">
