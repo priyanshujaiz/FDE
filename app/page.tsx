@@ -1,8 +1,12 @@
+import { Suspense } from "react";
+import { Dashboard } from "@/components/dashboard/dashboard";
+
+// The dashboard reads its state from the URL (?status=&q=&page=&lead=), so it
+// renders on the client inside Suspense; the static shell prerenders.
 export default function Home() {
   return (
-    <main className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center">
-      <h1 className="text-2xl font-semibold">Lead Intake &amp; Triage</h1>
-      <p className="text-zinc-500">Pipeline coming soon.</p>
-    </main>
+    <Suspense fallback={<div className="flex min-h-dvh items-center justify-center text-sm text-muted-foreground">Loading…</div>}>
+      <Dashboard />
+    </Suspense>
   );
 }
