@@ -1,7 +1,7 @@
 "use client";
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowUpRight, CircleSlash, Clock3, Copy, Hourglass, Loader2, PauseCircle, RotateCw, XCircle } from "lucide-react";
+import { ArrowUpRight, CircleSlash, Clock3, Copy, Download, Hourglass, Loader2, PauseCircle, RotateCw, XCircle } from "lucide-react";
 import { useEffect, useState } from "react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -126,6 +126,13 @@ function BatchBody({ batch, onOpenLead }: { batch: BatchView; onOpenLead: (id: s
             <span>·</span>
             <span>uploaded {fullDate(batch.created_at)}</span>
             {batch.finished_at && (<><span>·</span><span>finished {fullDate(batch.finished_at)}</span></>)}
+            <a
+              href={`/api/batches/${batch.batch_id}/export`}
+              download
+              className="ml-auto inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-medium text-foreground hover:bg-accent"
+            >
+              <Download className="size-3" /> Download results
+            </a>
           </div>
         </SheetDescription>
 

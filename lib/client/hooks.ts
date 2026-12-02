@@ -19,6 +19,7 @@ export function useDashboardParams() {
   const page = Math.max(1, Number.parseInt(sp.get("page") ?? "1", 10) || 1);
   const lead = sp.get("lead");
   const batch = sp.get("batch");
+  const webhook = sp.get("webhook") === "failed" ? ("failed" as const) : null;
 
   const update = useCallback(
     (patch: Record<string, string | number | null>) => {
@@ -33,21 +34,27 @@ export function useDashboardParams() {
     [sp, router, pathname],
   );
 
-  return { filter, q, page, lead, batch, update };
+  return { filter, q, page, lead, batch, webhook, update };
 }
 
-export const leadsKey = (filter: ListFilter, q: string, page: number) => ["leads", { filter, q, page }] as const;
+export const leadsKey = (filter: ListFilter, q: string, page: number, webhook: string | null) =>
+  ["leads", { filter, q, page, webhook }] as const;
+
+/** Query string for the current view; the table and the CSV export use the same one. */
+export function viewParams(filter: ListFilter, q: string, webhook: string | null, page?: number) {
+  const params = new URLSearchParams();
+  if (page) params.set("page", String(page));
+  if (filter !== "all") params.set("status", filter);
+  if (q) params.set("q", q);
+  if (webhook) params.set("webhook", webhook);
+  return params;
+}
 
 /** Table data: refreshes every 10s, but only while the tab is visible (TanStack default). */
-export function useLeads(filter: ListFilter, q: string, page: number) {
+export function useLeads(filter: ListFilter, q: string, page: number, webhook: string | null) {
   return useQuery({
-    queryKey: leadsKey(filter, q, page),
-    queryFn: async () => {
-      const params = new URLSearchParams({ page: String(page) });
-      if (filter !== "all") params.set("status", filter);
-      if (q) params.set("q", q);
-      return (await api<LeadList>(`/api/leads?${params}`)).data;
-    },
+    queryKey: leadsKey(filter, q, page, webhook),
+    queryFn: async () => (await api<LeadList>(`/api/leads?${viewParams(filter, q, webhook, page)}`)).data,
     placeholderData: keepPreviousData,
     refetchInterval: 10_000,
   });

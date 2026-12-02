@@ -1,13 +1,12 @@
 "use client";
 
-import { Inbox, Settings } from "lucide-react";
-import { Button } from "@/components/ui/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { Inbox } from "lucide-react";
 import { useDashboardParams } from "@/lib/client/hooks";
 import { BatchDrawer } from "./batch-drawer";
 import { IntakePanel } from "./intake-panel";
 import { LeadDrawer } from "./lead-drawer";
 import { LeadsView } from "./leads-view";
+import { WebhookSettingsDialog } from "./webhook-settings";
 
 export function Dashboard() {
   const { lead, batch, update } = useDashboardParams();
@@ -25,16 +24,7 @@ export function Dashboard() {
           <code className="hidden rounded-md border bg-zinc-50 px-2 py-0.5 font-mono text-[11px] text-muted-foreground md:inline">
             POST /api/ingest
           </code>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <span tabIndex={0} className="rounded-lg">
-                <Button variant="ghost" size="sm" disabled className="pointer-events-none">
-                  <Settings /> Webhook settings
-                </Button>
-              </span>
-            </TooltipTrigger>
-            <TooltipContent>Coming in Phase 8</TooltipContent>
-          </Tooltip>
+          <WebhookSettingsDialog />
         </div>
       </header>
 

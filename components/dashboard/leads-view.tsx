@@ -2,7 +2,7 @@
 
 import {
   AlertTriangle, Building2, ChevronLeft, ChevronRight, CircleDot, Clock, Download, Gauge, Inbox,
-  MessageSquareText, RefreshCw, Search, Target, Upload, User, X,
+  MessageSquareText, RefreshCw, Search, Target, User, Webhook as WebhookIcon, X,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
@@ -10,7 +10,7 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { fmtConfidence, fullDate, timeAgo } from "@/lib/client/format";
-import { useDashboardParams, useLeads } from "@/lib/client/hooks";
+import { useDashboardParams, useLeads, viewParams } from "@/lib/client/hooks";
 import type { LeadRow, ListFilter } from "@/lib/client/types";
 import { cn } from "@/lib/utils";
 import { BatchesMenu } from "./batches-menu";
@@ -25,25 +25,9 @@ const TABS: { key: ListFilter; label: string }[] = [
   { key: "REJECTED", label: "Rejected" },
 ];
 
-function ComingSoon({ icon: Icon, label, phase }: { icon: typeof Upload; label: string; phase: string }) {
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        {/* span wrapper: disabled buttons don't fire pointer events for the tooltip */}
-        <span tabIndex={0} className="rounded-lg focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none">
-          <Button variant="outline" size="sm" disabled className="pointer-events-none">
-            <Icon /> <span className="hidden sm:inline">{label}</span>
-          </Button>
-        </span>
-      </TooltipTrigger>
-      <TooltipContent>{label}: coming in {phase}</TooltipContent>
-    </Tooltip>
-  );
-}
-
 export function LeadsView() {
-  const { filter, q, page, lead, update } = useDashboardParams();
-  const { data, isLoading, isError, isFetching, refetch } = useLeads(filter, q, page);
+  const { filter, q, page, lead, webhook, update } = useDashboardParams();
+  const { data, isLoading, isError, isFetching, refetch } = useLeads(filter, q, page, webhook);
   const [search, setSearch] = useState(q);
 
   // Debounce search into the URL (server-side search); new search -> page 1.
@@ -93,6 +77,18 @@ export function LeadsView() {
               <AlertTriangle className="size-3" /> Failed {counts.FAILED}
             </button>
           )}
+          {counts && (counts.webhook_failed > 0 || webhook) && (
+            <button
+              onClick={() => update({ webhook: webhook ? null : "failed", page: 1 })}
+              aria-pressed={!!webhook}
+              className={cn(
+                "inline-flex h-6 items-center gap-1 rounded-md px-2 text-xs font-medium ring-1 ring-inset transition-colors",
+                webhook ? "bg-orange-600 text-white ring-orange-600" : "bg-white text-orange-700 ring-orange-300 hover:bg-orange-50",
+              )}
+            >
+              <WebhookIcon className="size-3" /> Webhook failed {counts.webhook_failed}
+            </button>
+          )}
         </div>
 
         <div className="flex w-full items-center gap-2 sm:ml-auto sm:w-auto">
@@ -113,7 +109,17 @@ export function LeadsView() {
           </div>
           <UploadDialog onUploaded={(id) => update({ batch: id, lead: null })} />
           <BatchesMenu onOpen={(id) => update({ batch: id, lead: null })} />
-          <ComingSoon icon={Download} label="Export" phase="Phase 8" />
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button variant="outline" size="sm" asChild>
+                {/* Same query string as the table: exports exactly this view (all pages). */}
+                <a href={`/api/leads/export?${viewParams(filter, q, webhook)}`} download>
+                  <Download /> <span className="hidden sm:inline">Export</span>
+                </a>
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>Download this view as CSV (all pages, up to 5,000 rows)</TooltipContent>
+          </Tooltip>
         </div>
       </div>
 
@@ -208,7 +214,12 @@ function Row({ r, selected, onOpen }: { r: LeadRow; selected: boolean; onOpen: (
         selected && "bg-teal-50/70 hover:bg-teal-50/70",
       )}
     >
-      <td className={cell}><StatusBadge status={r.status} /></td>
+      <td className={cell}>
+        <span className="inline-flex items-center gap-1.5">
+          <StatusBadge status={r.status} />
+          <WebhookDot status={r.webhook_status} />
+        </span>
+      </td>
       <td className={cn(cell, "max-w-0")}>
         <div className="truncate font-medium">{r.contact_name ?? <span className="font-normal text-zinc-400">Unknown</span>}</div>
         <div className="truncate text-xs text-muted-foreground">{r.email ?? "no email"}</div>
@@ -233,5 +244,23 @@ function Row({ r, selected, onOpen }: { r: LeadRow; selected: boolean; onOpen: (
         {timeAgo(r.created_at)}
       </td>
     </tr>
+  );
+}
+
+const WEBHOOK_DOT: Record<string, { className: string; label: string }> = {
+  succeeded: { className: "text-emerald-600", label: "Webhook delivered" },
+  pending: { className: "text-violet-500 animate-pulse", label: "Webhook sending" },
+  failed: { className: "text-orange-600", label: "Webhook failed" },
+  stalled: { className: "text-orange-600", label: "Webhook stalled" },
+  skipped: { className: "text-zinc-300", label: "Webhook skipped (not configured)" },
+};
+
+function WebhookDot({ status }: { status: LeadRow["webhook_status"] }) {
+  if (!status) return null;
+  const m = WEBHOOK_DOT[status];
+  return (
+    <span title={m.label} aria-label={m.label} className={cn("inline-flex", m.className)}>
+      <WebhookIcon className="size-3.5" />
+    </span>
   );
 }

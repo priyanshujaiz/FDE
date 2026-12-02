@@ -12,7 +12,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { Skeleton } from "@/components/ui/skeleton";
 import { Textarea } from "@/components/ui/textarea";
 import { api, ApiError } from "@/lib/client/api";
-import { fmtConfidence, fullDate, safeHttpUrl, shortId } from "@/lib/client/format";
+import { clockTime, fmtConfidence, fullDate, safeHttpUrl, shortId } from "@/lib/client/format";
 import { useLead } from "@/lib/client/hooks";
 import type { LeadDetail, LeadEvent } from "@/lib/client/types";
 import { cn } from "@/lib/utils";
@@ -305,9 +305,7 @@ function DrawerBody({ lead }: { lead: LeadDetail }) {
         </Section>
 
         <Section title="Outbound webhook">
-          <p className="flex items-center gap-2 text-[13px] text-muted-foreground">
-            <Webhook className="size-4" /> Deliveries and retries arrive in Phase 8.
-          </p>
+          <WebhookSection lead={lead} />
         </Section>
       </div>
 
@@ -396,6 +394,81 @@ function Actions({ lead }: { lead: LeadDetail }) {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+const DELIVERY_STYLE: Record<string, { label: string; className: string }> = {
+  succeeded: { label: "Delivered", className: "bg-emerald-50 text-emerald-800 ring-emerald-200" },
+  pending: { label: "Sending…", className: "bg-violet-50 text-violet-700 ring-violet-200" },
+  failed: { label: "Failed", className: "bg-white text-orange-700 ring-orange-300" },
+  stalled: { label: "Stalled", className: "bg-white text-orange-700 ring-orange-300" },
+  skipped: { label: "Skipped", className: "bg-zinc-50 text-zinc-600 ring-zinc-200" },
+};
+
+function WebhookSection({ lead }: { lead: LeadDetail }) {
+  const qc = useQueryClient();
+  const retry = useMutation({
+    mutationFn: () => api<{ deliveries: { status: string; last_error: string | null }[] }>(`/api/leads/${lead.lead_id}/retry-webhook`, { method: "POST" }),
+    onSuccess: ({ data }) => {
+      const d = data.deliveries[0];
+      if (d?.status === "succeeded") toast.success("Webhook delivered");
+      else toast.error(`Webhook ${d?.status ?? "not sent"}`, { description: d?.last_error ?? undefined });
+    },
+    onError: (e) => toast.error(e instanceof ApiError ? (e.body.error ?? "Retry failed") : "Network error"),
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ["lead", lead.lead_id] });
+      qc.invalidateQueries({ queryKey: ["leads"] });
+    },
+  });
+
+  if (lead.webhook_deliveries.length === 0) {
+    return (
+      <p className="flex items-center gap-2 text-[13px] text-muted-foreground">
+        <Webhook className="size-4" /> Only auto-qualified or approved leads are sent.
+      </p>
+    );
+  }
+  return (
+    <div className="flex flex-col gap-3">
+      {lead.webhook_deliveries.map((d) => {
+        const st = DELIVERY_STYLE[d.status];
+        return (
+          <div key={d.delivery_id} className="flex flex-col gap-1.5">
+            <div className="flex flex-wrap items-center gap-2 text-[13px]">
+              <code className="font-mono text-xs">{d.event}</code>
+              <span className={cn("rounded-md px-1.5 py-0.5 text-xs font-medium ring-1 ring-inset", st.className)}>{st.label}</span>
+              <span className="text-xs text-muted-foreground">
+                {d.attempts} attempt{d.attempts === 1 ? "" : "s"}
+                {d.delivered_at ? ` · delivered ${fullDate(d.delivered_at)}` : ""}
+              </span>
+            </div>
+            {d.status === "skipped" && d.last_error && <p className="text-xs text-muted-foreground">{d.last_error}. Configure a webhook, then retry.</p>}
+            {d.status === "stalled" && <p className="text-xs text-orange-700">No progress for 2+ minutes (the background sender stopped). Retry to send now.</p>}
+            {d.attempt_log.length > 0 && (
+              <ol className="flex flex-col gap-1 rounded-md border bg-zinc-50/60 p-2 font-mono text-[11px] text-zinc-600">
+                {d.attempt_log.map((a) => (
+                  <li key={a.n} className="flex flex-col">
+                    <span className={a.ok ? "text-emerald-700" : "text-orange-700"}>
+                      #{a.n} {clockTime(a.at)} · {a.status_code ? `HTTP ${a.status_code}` : "no response"} · {a.duration_ms}ms{a.error && !a.ok ? ` · ${a.error}` : ""}
+                    </span>
+                    <span className="truncate text-zinc-400" title={a.url}>→ {a.url}</span>
+                    {/* Response body from a third party: rendered as plain text. */}
+                    {a.response_snippet && <span className="truncate text-zinc-500" title={a.response_snippet}>{a.response_snippet}</span>}
+                  </li>
+                ))}
+              </ol>
+            )}
+          </div>
+        );
+      })}
+      {lead.actions.retry_webhook && (
+        <div>
+          <Button variant="outline" size="xs" disabled={retry.isPending} onClick={() => retry.mutate()}>
+            {retry.isPending ? <Loader2 className="animate-spin" /> : <RotateCw />} Retry webhook
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

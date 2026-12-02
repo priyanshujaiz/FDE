@@ -20,6 +20,30 @@ export type LeadRow = {
   intent: string | null;
   confidence: number | null;
   edited: boolean;
+  webhook_status: WebhookStatus | null;
+};
+
+export type WebhookStatus = "pending" | "succeeded" | "failed" | "skipped" | "stalled";
+
+export type WebhookDeliveryView = {
+  delivery_id: string;
+  event: "lead.auto_qualified" | "lead.approved";
+  status: WebhookStatus;
+  attempts: number;
+  attempt_log: { n: number; at: string; url: string; kind: string; ok: boolean; status_code: number | null; duration_ms: number; error?: string; response_snippet?: string }[];
+  last_status_code: number | null;
+  last_error: string | null;
+  created_at: string;
+  delivered_at: string | null;
+  retryable: boolean;
+};
+
+export type WebhookSettingsView = {
+  url: string | null;
+  events: ("lead.auto_qualified" | "lead.approved")[];
+  kind: "slack" | "discord" | "generic" | null;
+  updated_at: string | null;
+  recent_changes: { at: string; from: string | null; to: string | null; ip_hash: string | null }[];
 };
 
 export type LeadList = {
@@ -28,7 +52,7 @@ export type LeadList = {
   page_size: number;
   total: number;
   pages: number;
-  counts: Record<"all" | LeadStatus, number>;
+  counts: Record<"all" | LeadStatus, number> & { webhook_failed: number };
 };
 
 export type Extracted = {
@@ -87,7 +111,7 @@ export type LeadEvent = {
   created_at: string;
 };
 
-export type Actions = { edit: boolean; approve: boolean; reject: boolean; retry: boolean };
+export type Actions = { edit: boolean; approve: boolean; reject: boolean; retry: boolean; retry_webhook: boolean };
 
 export type LeadDetail = {
   lead_id: string;
@@ -114,6 +138,7 @@ export type LeadDetail = {
   recommendation: { status: LeadStatus; reasons: string[]; computed_at: string } | null;
   actions: Actions;
   events: LeadEvent[];
+  webhook_deliveries: WebhookDeliveryView[];
 };
 
 /** Response of POST /api/leads (the PS ingest contract + flags). */
