@@ -73,9 +73,18 @@ export const leads = pgTable("leads", {
   // A PROCESSING lead with a stale lease (crashed function) may be re-claimed.
   processingStartedAt: timestamp("processing_started_at", { withTimezone: true }),
   leaseToken: text("lease_token"),
+  // Human review (U4/U5). Reviewer identity is not verifiable without auth.
+  reviewedAt: timestamp("reviewed_at", { withTimezone: true }),
+  reviewNote: text("review_note"),
+  // Router re-run on reviewer edits: ADVICE only, never changes `status` (U3).
+  recommendation: jsonb("recommendation"),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
-});
+}, (t) => [
+  // Dashboard: newest first, optionally filtered by status.
+  index("leads_created_at_idx").on(t.createdAt.desc()),
+  index("leads_status_created_at_idx").on(t.status, t.createdAt.desc()),
+]);
 
 // Append-only audit trace: one row per pipeline step.
 export const leadEvents = pgTable(
