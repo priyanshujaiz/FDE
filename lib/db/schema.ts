@@ -250,3 +250,18 @@ export const webhookDeliveries = pgTable(
 
 export type WebhookDelivery = typeof webhookDeliveries.$inferSelect;
 export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];
+
+// ---- Adversarial test runs (Phase 9) ------------------------------------------
+// Explicit ownership of records created by scripts/adversarial.ts. Cleanup deletes
+// ONLY entities registered here for a run (and re-checks each one's tag and
+// creation time); it never infers ownership from text alone.
+export const testRuns = pgTable(
+  "test_runs",
+  {
+    runId: text("run_id").notNull(),
+    entity: text("entity", { enum: ["lead", "batch"] }).notNull(),
+    entityId: text("entity_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [primaryKey({ columns: [t.runId, t.entity, t.entityId] })],
+);

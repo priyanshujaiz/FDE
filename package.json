@@ -13,7 +13,8 @@
     "try:extract": "node --env-file=.env.local --import tsx scripts/try-extract.ts",
     "test:db": "node --env-file=.env.local node_modules/vitest/vitest.mjs run tests/db",
     "try:enrich": "node --env-file=.env.local --import tsx scripts/try-enrich.ts",
-    "try:pipeline": "node --env-file=.env.local --import tsx scripts/try-pipeline.ts"
+    "try:pipeline": "node --env-file=.env.local --import tsx scripts/try-pipeline.ts",
+    "adversarial": "node --env-file=.env.local --import tsx scripts/adversarial.mts"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.2.2",
