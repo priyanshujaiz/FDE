@@ -90,3 +90,16 @@ The trail can therefore tell "this lead failed a check" apart from "our system h
   - A budget of `$50,000` matched the `000` inside `$12,000`.
   - Groq returned `gmail.com` as a company domain.
   - `gemini-2.5-flash` is no longer offered to new accounts, so the fallback would have failed silently.
+
+## Human review (dashboard)
+
+- **The server owns the action matrix.**
+  - The API returns `actions` with every lead, and the UI only shows the buttons it's given.
+  - Every endpoint checks the rules again: NEEDS_REVIEW allows edit, approve and reject; FAILED allows reject and retry; final states allow nothing.
+  - Approve and reject are one conditional `UPDATE`. Two reviewers clicking together get one success and one `409` carrying the `current_status`.
+- **Edits never overwrite the evidence.**
+  - Corrections go to `extracted_edited`, so the LLM's output stays readable.
+  - If the email or domain changed, enrichment re-runs live. The old evidence is copied into the `review` event.
+  - The router re-runs, but only as a stored **recommendation**. An edit never changes the status or fires a webhook; only a human decision does.
+  - Trade-off: edits are last-write-wins. Two reviewers editing the same lead at the same moment can overwrite each other's changes. Status changes are protected; field edits are not, and there is no version check.
+- **Reviewer identity is not real.** With no login (PS §3), every review is recorded as `reviewer: "anonymous"`. The trail proves *what* changed and *when*, not *who* changed it. Adding auth is the first item for production.
