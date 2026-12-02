@@ -128,4 +128,42 @@ describe("extractLead (D3 retry policy)", () => {
     expect(calls.length).toBeLessThanOrEqual(3);
     expect(clock.t).toBeLessThanOrEqual(24_000);
   });
+
+  it("pace limiter: no Groq budget -> switches to Gemini without calling Groq", async () => {
+    const { deps, calls } = setup([], [VALID]);
+    const pace = async (provider: string) => {
+      if (provider === "groq") throw new ProviderError("rate_limited", "local pace limit", undefined, undefined, 30_000);
+      return { settle: async () => {} };
+    };
+    const r = await extractLead(TEXT, "email", { ...deps, pace });
+    expect(r.ok).toBe(true);
+    expect(calls).toEqual(["gemini:initial"]);
+    expect(r.attempts[0]).toMatchObject({ provider: "groq", outcome: "rate_limited" });
+  });
+
+  it("no budget anywhere -> transient failure with the longest Retry-After", async () => {
+    const { deps } = setup([], []);
+    const pace = async (provider: string) => {
+      throw new ProviderError("rate_limited", "local pace limit", undefined, undefined, provider === "groq" ? 12_000 : 40_000);
+    };
+    const r = await extractLead(TEXT, "email", { ...deps, pace });
+    expect(r).toMatchObject({ ok: false, transient: true, retry_after_ms: 40_000 });
+  });
+
+  it("output still invalid after repair is NOT transient (retrying later won't help)", async () => {
+    const { deps } = setup(["garbage", "still garbage"]);
+    expect(await extractLead(TEXT, "email", deps)).toMatchObject({ ok: false, transient: false });
+  });
+
+  it("settles the pace reservation with the provider's real token count", async () => {
+    const settled: (number | undefined)[] = [];
+    const clock = { t: 0 };
+    const r = await extractLead(TEXT, "email", {
+      now: () => clock.t,
+      providers: { groq: async () => ({ text: VALID, model: "m", tokens: 1234 }), gemini: async () => ({ text: VALID, model: "m" }) },
+      pace: async () => ({ settle: async (n) => void settled.push(n) }),
+    });
+    expect(r.attempts[0].tokens).toBe(1234);
+    expect(settled).toEqual([1234]);
+  });
 });
