@@ -1,4 +1,5 @@
-import { lookup as dnsLookup, type LookupAddress } from "node:dns";
+import { lookup as osLookup, type LookupAddress } from "node:dns";
+import { Resolver } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
 
 /**
@@ -69,12 +70,51 @@ export function validateUrl(raw: string | URL): URL {
   return url;
 }
 
-type LookupFn = typeof dnsLookup;
 type LookupCallback = (
   err: NodeJS.ErrnoException | null,
   address: string | LookupAddress[],
   family?: number,
 ) => void;
+type ResolveAll = (
+  hostname: string,
+  opts: { family?: number },
+  cb: (err: NodeJS.ErrnoException | null, addresses: LookupAddress[]) => void,
+) => void;
+
+const resolver = new Resolver({ timeout: 3_000, tries: 1 });
+
+/** A + AAAA via c-ares (the resolver the MX check uses). Gives precise error codes. */
+const caresResolveAll: ResolveAll = (hostname, opts, cb) => {
+  const want4 = opts.family !== 6;
+  const want6 = opts.family !== 4;
+  Promise.allSettled([
+    want4 ? resolver.resolve4(hostname) : Promise.resolve([] as string[]),
+    want6 ? resolver.resolve6(hostname) : Promise.resolve([] as string[]),
+  ]).then(([v4, v6]) => {
+    const addresses: LookupAddress[] = [
+      ...(v4.status === "fulfilled" ? v4.value.map((address) => ({ address, family: 4 })) : []),
+      ...(v6.status === "fulfilled" ? v6.value.map((address) => ({ address, family: 6 })) : []),
+    ];
+    if (addresses.length) return cb(null, addresses);
+    const failures = [v4, v6].filter((r): r is PromiseRejectedResult => r.status === "rejected");
+    const nx = failures.find((r) => (r.reason as NodeJS.ErrnoException).code === "ENOTFOUND");
+    const err = (nx ?? failures[0])?.reason as NodeJS.ErrnoException | undefined;
+    cb(err ?? Object.assign(new Error(`no addresses for ${hostname}`), { code: "ENODATA" }), []);
+  });
+};
+
+/**
+ * Fast path: the OS resolver (getaddrinfo, benefits from system caching).
+ * If it fails, ask c-ares: on Vercel getaddrinfo reported "EBUSY" for a
+ * non-existent domain, which hid NXDOMAIN behind a generic error. Either way
+ * every returned address is validated by the guard below before connecting.
+ */
+const hybridResolveAll: ResolveAll = (hostname, opts, cb) => {
+  osLookup(hostname, { all: true, family: (opts.family ?? 0) as 0 | 4 | 6 }, (err, addresses) => {
+    if (!err) return cb(null, addresses);
+    caresResolveAll(hostname, opts, cb);
+  });
+};
 
 /**
  * Drop-in replacement for dns.lookup used by the socket connect. Resolves ALL
@@ -83,16 +123,17 @@ type LookupCallback = (
  * only the addresses validated here; Host header and TLS SNI/cert checks still
  * use the original hostname.
  */
-export function makeGuardedLookup(resolve: LookupFn = dnsLookup) {
+export function makeGuardedLookup(resolve: ResolveAll = hybridResolveAll) {
   return function guardedLookup(
     hostname: string,
     options: { all?: boolean; family?: number | string } | number | null | undefined,
     callback: LookupCallback,
   ): void {
     const opts = typeof options === "object" && options ? options : {};
-    resolve(hostname, { all: true, family: opts.family as 0 | 4 | 6 | undefined }, (err, addresses) => {
+    const family = Number(opts.family) || 0;
+    resolve(hostname, { family }, (err, addresses) => {
       if (err) return callback(err, []);
-      const list = addresses as LookupAddress[];
+      const list = addresses;
       const bad = list.find((a) => isBlockedIp(a.address));
       if (list.length === 0 || bad) {
         const e = new SsrfError(

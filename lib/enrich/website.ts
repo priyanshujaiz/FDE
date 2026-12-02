@@ -25,6 +25,8 @@ export type WebsiteResult = {
   error?: string;
   hops: { url: string; status?: number; error?: string }[];
   duration_ms: number;
+  /** True when this result was reused from the per-instance cache. */
+  cached?: boolean;
 };
 
 type FetchInit = { signal: AbortSignal; headers: Record<string, string>; redirect: "manual" };
@@ -78,7 +80,7 @@ function classify(err: unknown, signal: AbortSignal): HopError {
   const code = String((cause as NodeJS.ErrnoException)?.code ?? "");
   const msg = (cause as Error)?.message ?? String(cause);
   if (code === "ESSRF_BLOCKED") return new HopError("blocked", msg);
-  if (code === "ENOTFOUND" || code === "EAI_AGAIN") return new HopError("dns_error", `${code}: host not found`);
+  if (code === "ENOTFOUND" || code === "ENODATA") return new HopError("dns_error", `${code}: host not found`);
   if (/^(ERR_TLS|ERR_SSL|CERT_|DEPTH_ZERO|SELF_SIGNED|UNABLE_TO_VERIFY|HOSTNAME_MISMATCH)/.test(code) || /certificate|TLS|SSL/i.test(msg)) {
     return new HopError("tls_error", `${code || "TLS"}: ${msg}`);
   }
@@ -243,7 +245,8 @@ const siteCache = new TtlCache<WebsiteResult>((r) =>
   r.outcome === "ok" ? config.enrich.cacheOkMs : config.enrich.cacheFailMs,
 );
 
-export const checkWebsiteCached = (domain: string) => {
+export const checkWebsiteCached = async (domain: string): Promise<WebsiteResult> => {
   const d = cacheKey(domain);
-  return siteCache.get(`web:${d}`, () => checkWebsite(d));
+  const { value, hit } = await siteCache.lookup(`web:${d}`, () => checkWebsite(d));
+  return hit ? { ...value, cached: true } : value;
 };
