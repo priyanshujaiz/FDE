@@ -67,3 +67,10 @@ describe("guardedLookup (runs inside the socket connect)", () => {
     expect((await run(addrs, false)).res).toBe("93.184.216.34");
   });
 });
+
+describe("validateUrl with international domains", () => {
+  it("accepts IDN hosts (converted to punycode by URL)", () => {
+    expect(validateUrl("https://münchen.de/").hostname).toBe("xn--mnchen-3ya.de");
+    expect(validateUrl("https://пример.рф/").hostname).toBe("xn--e1afmkfd.xn--p1ai");
+  });
+});

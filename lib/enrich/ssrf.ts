@@ -45,7 +45,8 @@ export function isBlockedIp(ip: string): boolean {
   return true; // not an IP at all
 }
 
-const HOST_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+// TLD may be letters or punycode (xn--p1ai); URL() already converts IDN hosts to punycode.
+const HOST_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{1,59})$/;
 const ALLOWED_PORTS = new Set(["", "80", "443"]);
 
 export class SsrfError extends Error {

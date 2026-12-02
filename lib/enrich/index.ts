@@ -1,4 +1,5 @@
 import { isFreeEmailDomain } from "../free-email-domains";
+import { toAsciiDomain } from "../pipeline/postprocess";
 import type { ExtractedLead } from "../pipeline/schema";
 import { lookupMxCached, type MxOutcome, type MxResult } from "./dns";
 import { checkWebsiteCached, type WebsiteOutcome, type WebsiteResult } from "./website";
@@ -55,8 +56,10 @@ export async function enrich(
 ): Promise<EnrichmentResult> {
   const t0 = Date.now();
   const errors: string[] = [];
-  const emailDomain = extracted.email?.split("@")[1]?.toLowerCase() || null;
-  const site = extracted.company_domain?.toLowerCase() || null;
+  // DNS and HTTP need ASCII hostnames: international domains go out as punycode (G2).
+  const ascii = (d: string | null | undefined) => (d ? (toAsciiDomain(d) ?? d.toLowerCase()) : null);
+  const emailDomain = ascii(extracted.email?.split("@").pop());
+  const site = ascii(extracted.company_domain);
 
   const [dnsSettled, webSettled] = await Promise.allSettled([
     emailDomain ? lookupMxCached(emailDomain) : Promise.resolve(null),

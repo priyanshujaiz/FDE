@@ -1,8 +1,33 @@
 import { isFreeEmailDomain } from "../free-email-domains";
 import { NULLABLE_FIELDS, type ExtractedLead, type LlmOutput } from "./schema";
 
-const EMAIL_RE = /^[a-z0-9._%+-]+@([a-z0-9-]+\.)+[a-z]{2,}$/i;
-const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+import { domainToASCII } from "node:url";
+
+const LOCAL_PART_RE = /^[a-z0-9._%+-]+$/i;
+// ASCII hostname; the TLD may be letters or punycode (xn--p1ai).
+const DOMAIN_RE = /^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+([a-z]{2,63}|xn--[a-z0-9-]{1,59})$/;
+
+/** G2: "münchen.de" -> "xn--mnchen-3ya.de"; null if it isn't a valid hostname. */
+export function toAsciiDomain(domain: string): string | null {
+  const ascii = domainToASCII(domain.trim().toLowerCase());
+  return ascii && DOMAIN_RE.test(ascii) ? ascii : null;
+}
+
+function isValidEmail(email: string): boolean {
+  const at = email.lastIndexOf("@");
+  return at > 0 && LOCAL_PART_RE.test(email.slice(0, at)) && toAsciiDomain(email.slice(at + 1)) !== null;
+}
+
+// G1: only these explicit obfuscations are recognised (not free text guessing).
+const AT = String.raw`\s*(?:\[\s*at\s*\]|\(\s*at\s*\)|\{\s*at\s*\})\s*|\s+at\s+`;
+const DOT = String.raw`\s*(?:\[\s*dot\s*\]|\(\s*dot\s*\)|\{\s*dot\s*\})\s*|\s+dot\s+`;
+const OBFUSCATED_EMAIL = new RegExp(String.raw`([\p{L}\p{N}._%+-]+)(?:${AT})([\p{L}\p{N}-]+(?:(?:${DOT}|\.)[\p{L}\p{N}-]+)+)`, "giu");
+const DOT_TOKEN = new RegExp(DOT, "giu");
+
+/** "jane at acme dot com" / "jane [at] acme [dot] com" -> "jane@acme.com". Used on a COPY for grounding only. */
+export function deobfuscateEmails(text: string): string {
+  return text.replace(OBFUSCATED_EMAIL, (_m, local: string, domain: string) => `${local}@${domain.replace(DOT_TOKEN, ".")}`);
+}
 
 // When the model "finds" a value that isn't in the text, we no longer trust its
 // overall judgement as much, so confidence is capped (sends the lead to review).
@@ -15,8 +40,9 @@ export function normalizeDomain(input: string): string | null {
   d = d.split(/[/?#]/, 1)[0]; // path, query, fragment
   d = d.replace(/^[^@]*@/, ""); // userinfo / pasted email
   d = d.replace(/:\d+$/, ""); // port
-  d = d.replace(/^www\./, "").replace(/\.$/, "");
-  return DOMAIN_RE.test(d) ? d : null;
+  d = d.replace(/^www\./, "").replace(/\.$/, "").normalize("NFC");
+  // Keep the readable (Unicode) form; validity is judged on the ASCII form (G2).
+  return toAsciiDomain(d) ? d : null;
 }
 
 /** True if at least one meaningful token of `value` occurs in the source text. */
@@ -39,7 +65,9 @@ export function postprocess(
   rawText: string,
 ): { extracted: ExtractedLead; corrections: string[] } {
   const corrections: string[] = [];
-  const haystack = rawText.toLowerCase();
+  // Grounding text: the input plus a de-obfuscated copy (G1). The stored input is untouched.
+  const normalized = rawText.normalize("NFC");
+  const haystack = `${normalized}\n${deobfuscateEmails(normalized)}`.toLowerCase();
   let hallucinated = false;
 
   const drop = (field: string, why: string, isHallucination = true) => {
@@ -49,8 +77,8 @@ export function postprocess(
   };
 
   // email: well-formed and literally present in the text
-  let email = out.email?.toLowerCase() ?? null;
-  if (email && !EMAIL_RE.test(email)) email = drop("email", "not a valid address", false);
+  let email = out.email?.normalize("NFC").toLowerCase() ?? null;
+  if (email && !isValidEmail(email)) email = drop("email", "not a valid address", false);
   if (email && !haystack.includes(email)) email = drop("email", "not found in input");
   const emailDomain = email ? email.split("@")[1] : null;
 

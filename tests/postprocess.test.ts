@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { normalizeDomain, postprocess } from "../lib/pipeline/postprocess";
+import { deobfuscateEmails, normalizeDomain, postprocess, toAsciiDomain } from "../lib/pipeline/postprocess";
 import { LlmOutputSchema, type LlmOutput } from "../lib/pipeline/schema";
 
 const base: LlmOutput = {
@@ -25,6 +25,35 @@ describe("normalizeDomain", () => {
     ["192.168.0.1", null],
   ])("%s -> %s", (input, expected) => {
     expect(normalizeDomain(input)).toBe(expected);
+  });
+});
+
+describe("G1 deobfuscateEmails / G2 international domains", () => {
+  it.each([
+    ["write to jane at shopify dot com", "write to jane@shopify.com"],
+    ["omar [at] gitlab [dot] com", "omar@gitlab.com"],
+    ["li (at) canva (dot) com today", "li@canva.com today"],
+    ["mo {at} sub {dot} acme {dot} co {dot} uk", "mo@sub.acme.co.uk"],
+    ["mixed: sam at acme.io", "mixed: sam@acme.io"],
+  ])("%s", (input, out) => expect(deobfuscateEmails(input)).toBe(out));
+
+  it("leaves ordinary prose alone", () => {
+    expect(deobfuscateEmails("let's meet at noon at the office")).toBe("let's meet at noon at the office");
+  });
+
+  it("accepts an obfuscated email the model normalised, grounded via the de-obfuscated copy", () => {
+    const { extracted } = postprocess({ ...base, email: "jane@shopify.com" }, "write to jane at shopify dot com");
+    expect(extracted.email).toBe("jane@shopify.com");
+    expect(extracted.company_domain).toBe("shopify.com");
+  });
+
+  it("international domains: Unicode kept for display, validated via punycode", () => {
+    expect(normalizeDomain("https://www.München.de/")).toBe("münchen.de");
+    expect(toAsciiDomain("münchen.de")).toBe("xn--mnchen-3ya.de");
+    expect(toAsciiDomain("пример.рф")).toBe("xn--e1afmkfd.xn--p1ai");
+    const { extracted } = postprocess({ ...base, email: "Info@Müller.de" }, "Kontakt: info@müller.de");
+    expect(extracted.email).toBe("info@müller.de");
+    expect(extracted.company_domain).toBe("müller.de");
   });
 });
 
