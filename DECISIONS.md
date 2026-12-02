@@ -128,3 +128,34 @@ The trail can therefore tell "this lead failed a check" apart from "our system h
   - A row whose columns are misaligned (usually an unquoted comma) also loses its `external_id`, because that cell can't be trusted either.
   - Identical text within the file is linked to its first occurrence. Text already in the database becomes `duplicate`, with no LLM call.
 - **Batches are public.** With no login, anyone with the dashboard can see every batch and its rows, just as with leads.
+
+## Outbound webhook
+
+- **Outbox first.** When a lead becomes AUTO_QUALIFIED (from any channel) or is APPROVED, a `webhook_deliveries` row is written first. A unique `(lead_id, event)` index guarantees at most one delivery per lead and event, even under concurrency. Then `after()` POSTs it.
+  - Transient failures (timeout, network, 408/429/5xx) are retried twice more, after about 5 s and 30 s. Then the delivery is `failed`, and **Retry webhook** sends one more attempt immediately.
+  - `after()` is not a durable queue. A delivery left `pending` for 2+ minutes is shown as **stalled** and can be retried by hand.
+  - With no scheduler on the free tier (Vercel Hobby cron runs once a day), there are no automatic retries hours later.
+- **Delivery rules:**
+  - Destination: **https only, port 443 only.** It goes through the same IP-pinned SSRF guard as enrichment.
+  - **Redirects are never followed** (verified against a real 307).
+  - Success means a 2xx within 5 s. For each attempt we store the status code, duration, URL and the first 500 characters of the response.
+  - Every retry uses the **currently configured URL**, so fixing a wrong URL and retrying just works. Each attempt records which URL it used.
+  - A delivery that succeeded is never sent again.
+  - Leads that qualify while no URL is set get a `skipped` delivery that can be sent later by hand. There's no automatic backfill.
+- **Message formats:**
+  - **Generic receivers** get the PS lead object plus `event`, `delivery_id` and `occurred_at` (and review details for approvals). An `Idempotency-Key` header carries the delivery ID, the same on every retry.
+  - **Slack and Discord** get readable messages. Lead text is escaped so a message can't create Slack links or trigger `<!channel>`, `@everyone` or other mentions.
+  - **Not done: HMAC signing.** With no accounts there is nowhere safe to show a shared secret. Needed for production.
+- **The biggest risk with no login:** anyone who can open the dashboard can change where lead data is sent. The mitigations are not authorization:
+  - Webhooks stay **off until someone configures them**.
+  - URLs are validated.
+  - Every change goes into `settings_audit` (old and new URL, time, hashed IP).
+  - At most **5 changes per hour per IP**.
+  - A change only affects future deliveries.
+  - The dialog says all this plainly.
+
+  The "Send test event" button is limited to 10 an hour per IP, so it can't be used as an open HTTP relay.
+- **Exports:**
+  - **Lead export:** `/api/leads/export` uses the **same filter function** as the table, so it exports exactly the current view, across all pages (up to 5,000 rows). It uses the reviewer-corrected values with an `edited` flag, and `raw_text` is the last column.
+  - **Batch export:** `/api/batches/:id/export` gives one CSV line per batch row.
+  - **CSV safety:** standard quoting, a UTF-8 BOM, and any text cell starting with `= + - @`, tab or CR prefixed with `'`. A live lead whose message began with `=HYPERLINK(...)` was exported as `'=HYPERLINK(...`.
