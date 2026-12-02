@@ -4,7 +4,7 @@
  * outcome, and writes docs/adversarial-report.md.
  *
  *   npm run adversarial -- --target local|prod|<url> [--load] [--keep]
- *   npm run adversarial -- --cleanup adv-<digits>
+ *   npm run adversarial -- --cleanup adv-<digits> [--since <ISO run start>]
  *
  * Every record it creates carries the run tag adv-<digits> and is registered
  * in the test_runs table; cleanup deletes only registered records whose text
@@ -30,7 +30,12 @@ async function cleanup(runId: string) {
     console.log(`cleanup ${runId}: nothing registered; nothing deleted`);
     return { leads: 0, batches: 0, refused: 0 };
   }
-  const since = owned.map((o) => new Date(o.created_at as string).getTime()).sort()[0] - 10 * 60_000;
+  // Records must have been created during the run. By default the window starts
+  // 10 minutes before the first registration; for records registered late
+  // (adopted orphans) the operator states the run's real start with --since.
+  const sinceArg = arg("since");
+  const since = sinceArg ? Date.parse(sinceArg) : owned.map((o) => new Date(o.created_at as string).getTime()).sort()[0] - 10 * 60_000;
+  if (Number.isNaN(since)) throw new Error(`invalid --since: ${sinceArg}`);
   const leadIds = owned.filter((o) => o.entity === "lead").map((o) => o.entity_id as string);
   const batchIds = owned.filter((o) => o.entity === "batch").map((o) => o.entity_id as string);
 
@@ -41,6 +46,20 @@ async function cleanup(runId: string) {
   const okBatches = batchRows.filter((b) => String(b.filename).includes(digits) && new Date(b.created_at as string).getTime() >= since).map((b) => b.id as string);
   const refused = leadRows.length - okLeads.length + (batchRows.length - okBatches.length);
 
+  // Leads created BY an owned batch are owned too (ownership via the batch_rows
+  // link, still re-checked by tag and time). A row that dedup-hit a real lead
+  // points at a lead without this run's tag, so it is never included.
+  if (okBatches.length) {
+    const viaBatch = await sql`
+      select distinct l.id, l.raw_text, l.created_at from batch_rows r join leads l on l.id = r.lead_id
+      where r.batch_id = any(${okBatches})`;
+    for (const l of viaBatch) {
+      if (String(l.raw_text).includes(digits) && new Date(l.created_at as string).getTime() >= since && !okLeads.includes(l.id as string)) {
+        okLeads.push(l.id as string);
+        await sql`insert into test_runs (run_id, entity, entity_id) values (${runId}, 'lead', ${l.id as string}) on conflict do nothing`;
+      }
+    }
+  }
   if (okBatches.length) await sql`delete from batches where id = any(${okBatches})`; // cascades batch_rows
   if (okLeads.length) await sql`delete from leads where id = any(${okLeads})`; // cascades events + deliveries
   await sql`delete from test_runs where run_id = ${runId} and (entity_id = any(${okLeads}) or entity_id = any(${okBatches}) or entity_id <> all(${[...leadRows, ...batchRows].map((r) => r.id as string)}))`;
@@ -68,12 +87,26 @@ type Res = { status: number; headers: Headers; json: Record<string, unknown>; te
 async function http(method: string, path: string, opts: { json?: unknown; body?: BodyInit; headers?: Record<string, string>; retry429?: boolean } = {}): Promise<Res> {
   for (let attempt = 0; ; attempt++) {
     const t0 = Date.now();
-    const res = await fetch(BASE + path, {
-      method,
-      headers: { ...(opts.json !== undefined ? { "content-type": "application/json" } : {}), ...opts.headers },
-      body: opts.json !== undefined ? JSON.stringify(opts.json) : opts.body,
-      redirect: "manual",
-    });
+    let res: Response;
+    try {
+      res = await fetch(BASE + path, {
+        method,
+        headers: { ...(opts.json !== undefined ? { "content-type": "application/json" } : {}), ...opts.headers },
+        body: opts.json !== undefined ? JSON.stringify(opts.json) : opts.body,
+        redirect: "manual",
+        signal: AbortSignal.timeout(120_000),
+      });
+    } catch (e) {
+      // Client-side network failure (not an app response). Retry idempotent-safe calls:
+      // GETs, and POSTs whose effect is deduplicated server-side. Never multipart uploads.
+      const cause = (e as { cause?: { code?: string; message?: string } }).cause;
+      const why = cause?.code ?? cause?.message ?? (e as Error).message;
+      if (attempt < 3 && !(opts.body instanceof FormData)) {
+        await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
+        continue;
+      }
+      throw new Error(`network error (${why})`);
+    }
     const text = await res.text();
     let json: Record<string, unknown> = {};
     try {
@@ -236,8 +269,9 @@ website("non-existent domain", `nothing-here-${DIGITS}.com`, (x) => x === "dns_e
 add("E", "20 identical submissions at once (10 via /api/ingest + 10 via /api/leads)", "exactly one 201, the other 19 are 200/202, no 429, one lead in the DB", async () => {
   // Both endpoints share one pipeline and one dedup key, but each has its own
   // 10/min budget, so 10 + 10 in a fresh window tests dedup, not the limiter.
-  const sec = new Date().getUTCSeconds();
-  if (sec > 1) await new Promise((r) => setTimeout(r, (61 - sec) * 1000));
+  // Rate-limit windows follow the DATABASE clock (local clocks drift, e.g. WSL).
+  const [{ sec }] = await sql`select extract(second from now())::float as sec`;
+  if (sec > 0.5) await new Promise((r) => setTimeout(r, (60.3 - sec) * 1000));
   const text = tag(`Concurrency check: we want 30 seats of your AI agent, budget $40k. kim@dropbox.com`);
   const rs = await Promise.all(
     Array.from({ length: 20 }, (_, i) => http("POST", i % 2 ? "/api/leads" : "/api/ingest", { json: { source: "email", raw_text: text } })),
@@ -403,9 +437,21 @@ if (LOAD) {
     if (up.status !== 201) return o(false, `upload ${code(up)}`);
     const id = String(up.json.batch_id);
     let peak = 0, paused = 0, polls = 0, final: Record<string, unknown> = {};
+    const adopt = async () => {
+      // Register this batch's new leads as soon as they exist, so an aborted run leaves no orphans.
+      const rows = await sql`select l.id from batch_rows r join leads l on l.id = r.lead_id
+        where r.batch_id = ${id} and l.raw_text like ${"%" + RUN + "%"}`;
+      for (const r of rows) await register("lead", r.id);
+    };
     for (;;) {
       await new Promise((r) => setTimeout(r, 2000));
-      const b = (await http("GET", `/api/batches/${id}`)).json as { status: string; paused_until: string | null; counts: { states: Record<string, number> } };
+      let b: { status: string; paused_until: string | null; counts: { states: Record<string, number> } };
+      try {
+        b = (await http("GET", `/api/batches/${id}`)).json as typeof b;
+      } catch {
+        continue; // transient poll failure; the batch keeps running server-side
+      }
+      if (polls % 5 === 0) await adopt();
       polls++;
       peak = Math.max(peak, b.counts.states.processing ?? 0);
       if (b.paused_until && new Date(b.paused_until).getTime() > Date.now()) paused++;
@@ -413,6 +459,7 @@ if (LOAD) {
       if (polls % 3 === 0 && b.status === "processing") void http("POST", `/api/batches/${id}/tick`);
       if (b.status !== "processing" || Date.now() - t0 > 20 * 60_000) { final = b; break; }
     }
+    await adopt();
     const secs = Math.round((Date.now() - t0) / 1000);
     const leadIds = (await sql`select lead_id from batch_rows where batch_id = ${id} and lead_id is not null`).map((r) => r.lead_id as string);
     const owned = leadIds.length ? await sql`select id from leads where id = any(${leadIds}) and raw_text like ${"%" + RUN + "%"} and created_at > now() - interval '30 minutes'` : [];
@@ -432,6 +479,8 @@ if (LOAD) {
 }
 
 // ---------------------------------------------------------------- run ----
+const only = arg("only")?.split(",").map((x) => x.trim().toUpperCase());
+if (only) cases.splice(0, cases.length, ...cases.filter((c) => only.includes(c.id)));
 const startedAt = new Date();
 console.log(`run ${RUN} against ${BASE} (${cases.length} cases)`);
 const results: (Case & Outcome & { ms: number })[] = [];
