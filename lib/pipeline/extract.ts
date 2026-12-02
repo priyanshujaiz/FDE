@@ -1,4 +1,5 @@
 import { config } from "../config";
+import { estimateTokens, type PaceFn, type PaceTicket } from "../llm/pace-types";
 import { postprocess } from "./postprocess";
 import { buildMessages } from "./prompt";
 import { defaultProviders, ProviderError, type ProviderFn, type ProviderName } from "./providers";
@@ -19,6 +20,9 @@ export type Attempt = {
   http_status?: number;
   error?: string;
   duration_ms: number;
+  /** Provider-reported total tokens (prompt + completion + reasoning). */
+  tokens?: number;
+  retry_after_ms?: number;
 };
 
 export type ExtractionResult = {
@@ -30,11 +34,18 @@ export type ExtractionResult = {
   corrections: string[];
   /** Why we fell back to SAFE_FALLBACK (only when ok === false). */
   failure_reason?: string;
+  /** ok === false because of an outage / rate limit / deadline (worth retrying later),
+   *  as opposed to output that stayed invalid after repair or a bad request. */
+  transient?: boolean;
+  /** Longest wait any provider (or the pace limiter) asked for. */
+  retry_after_ms?: number;
 };
 
 export type ExtractDeps = {
   providers: Record<ProviderName, ProviderFn>;
   now: () => number;
+  /** Shared LLM budget (lib/llm/pace.ts). Omitted in unit tests. */
+  pace?: PaceFn;
 };
 
 const defaultDeps: ExtractDeps = { providers: defaultProviders, now: Date.now };
@@ -69,11 +80,14 @@ export async function extractLead(
   let repair: { previous: string; errors: string } | null = null;
   const repaired = new Set<ProviderName>();
   let failure_reason = "attempt limit reached";
+  let transient = true; // deadline / attempt limit are transient
+  let retryAfterMs: number | undefined;
 
   while (attempts.length < maxCalls) {
     const remaining = deadlineMs - (deps.now() - start);
     if (remaining < minCallMs) {
       failure_reason = "extraction deadline exceeded";
+      transient = true;
       break;
     }
     const t0 = deps.now();
@@ -83,22 +97,35 @@ export async function extractLead(
 
     let rawOutput: string;
     let model: string | null = null;
+    let tokens: number | undefined;
+    let ticket: PaceTicket | null = null;
     try {
-      const res = await deps.providers[provider](
-        buildMessages(input, source, repair),
-        Math.min(callTimeoutMs, remaining),
-      );
+      const messages = buildMessages(input, source, repair);
+      if (deps.pace) {
+        // Wait for shared budget only while there is still time for a call afterwards.
+        const chars = messages.reduce((n, m) => n + m.content.length, 0);
+        ticket = await deps.pace(provider, estimateTokens(chars), Math.max(0, remaining - minCallMs));
+      }
+      const left = deadlineMs - (deps.now() - start);
+      if (left < minCallMs) throw new ProviderError("timeout", "no time left after waiting for LLM budget");
+      const res = await deps.providers[provider](messages, Math.min(callTimeoutMs, left));
       rawOutput = res.text;
       model = res.model;
+      tokens = res.tokens;
+      await ticket?.settle(tokens);
     } catch (err) {
       const e =
         err instanceof ProviderError ? err : new ProviderError("network", (err as Error).message);
+      // Rejected calls consumed no tokens; a timeout may have, so keep the estimate.
+      await ticket?.settle(e.kind === "timeout" ? undefined : 0);
+      if (e.retryAfterMs !== undefined) retryAfterMs = Math.max(retryAfterMs ?? 0, e.retryAfterMs);
 
       if (e.kind === "output_invalid") {
         // Model produced schema-breaking output: a validation failure, not an outage.
         record({ model, outcome: "output_invalid", http_status: e.status, error: e.message });
         if (repaired.has(provider)) {
           failure_reason = `${provider} output invalid after repair`;
+          transient = false;
           break;
         }
         repaired.add(provider);
@@ -106,7 +133,7 @@ export async function extractLead(
         continue;
       }
 
-      record({ model, outcome: e.kind, http_status: e.status, error: e.message });
+      record({ model, outcome: e.kind, http_status: e.status, error: e.message, retry_after_ms: e.retryAfterMs });
       if (e.switchable && !switched) {
         provider = "gemini";
         switched = true;
@@ -114,6 +141,7 @@ export async function extractLead(
         continue;
       }
       failure_reason = `${provider} ${e.kind}${e.status ? ` (${e.status})` : ""}`;
+      transient = e.switchable; // outage / rate limit / auth vs. our own bad request
       break;
     }
 
@@ -123,7 +151,7 @@ export async function extractLead(
     try {
       const parsed = LlmOutputSchema.safeParse(parseJson(rawOutput));
       if (parsed.success) {
-        record({ model, outcome: "ok" });
+        record({ model, outcome: "ok", tokens });
         const { extracted, corrections } = postprocess(parsed.data, input);
         return { ok: true, extracted, provider, attempts, corrections };
       }
@@ -136,9 +164,10 @@ export async function extractLead(
       errors = `Invalid JSON: ${(err as Error).message}`;
     }
 
-    record({ model, outcome, error: errors.slice(0, 500) });
+    record({ model, outcome, error: errors.slice(0, 500), tokens });
     if (repaired.has(provider)) {
       failure_reason = `${provider} output invalid after repair`;
+      transient = false;
       break;
     }
     repaired.add(provider);
@@ -152,5 +181,7 @@ export async function extractLead(
     attempts,
     corrections: [],
     failure_reason,
+    transient,
+    retry_after_ms: retryAfterMs,
   };
 }

@@ -3,7 +3,9 @@ import type { WebsiteOutcome } from "../enrich/website";
 import { logEvents, type EventInput } from "../db/events";
 import { acquireLead, LeaseLostError, saveLeased, type LeadInput } from "../db/leads";
 import type { FailedStage, Lead } from "../db/schema";
+import { dbPace } from "../llm/pace";
 import { extractLead, type ExtractionResult } from "./extract";
+import { defaultProviders } from "./providers";
 import { hasLetters, route } from "./route";
 import { SAFE_FALLBACK, type ExtractedLead } from "./schema";
 
@@ -14,14 +16,27 @@ export type ProcessAction =
   | "in_progress" // another request holds the lease right now
   | "lease_lost"; // our lease was taken over mid-run; the newer run owns the lead
 
-export type ProcessResult = { action: ProcessAction; lead: Lead };
+/** Why a run did not complete normally; lets the CSV worker decide to back off and retry. */
+export type ProcessFailure = {
+  step: FailedStage;
+  /** Outage / rate limit / pipeline exception: worth retrying later. */
+  transient: boolean;
+  retryAfterMs?: number;
+  message: string;
+};
+
+export type ProcessResult = { action: ProcessAction; lead: Lead; failure?: ProcessFailure };
 
 export type PipelineDeps = {
   extract: (rawText: string, source: string) => Promise<ExtractionResult>;
   enrich: (e: Pick<ExtractedLead, "email" | "company_domain">) => Promise<EnrichmentResult>;
 };
 
-const defaultDeps: PipelineDeps = { extract: (t, s) => extractLead(t, s), enrich: liveEnrich };
+// Production wiring: every LLM call goes through the shared pace limiter (P2).
+const defaultDeps: PipelineDeps = {
+  extract: (t, s) => extractLead(t, s, { providers: defaultProviders, now: Date.now, pace: dbPace }),
+  enrich: liveEnrich,
+};
 
 // R6: an event's status is whether the OPERATION completed ("ok"), not whether
 // the answer was good. NXDOMAIN or HTTP 404 = ok; timeout / SSRF block = error.
@@ -81,6 +96,8 @@ function extractionEvents(r: ExtractionResult): EventInput[] {
       kind: a.kind,
       outcome: a.outcome,
       http_status: a.http_status,
+      tokens: a.tokens,
+      retry_after_ms: a.retry_after_ms,
       error: a.error,
     },
   }));
@@ -131,6 +148,8 @@ async function runPipeline(lead: Lead, action: ProcessAction, deps: PipelineDeps
     let extracted: ExtractedLead;
     let extractionOk: boolean;
     let extractionFailure: string | null = null;
+    let extractionTransient = false;
+    let extractionRetryAfterMs: number | undefined;
     let reusedExtraction = false;
 
     if (!hasLetters(lead.rawText)) {
@@ -166,6 +185,8 @@ async function runPipeline(lead: Lead, action: ProcessAction, deps: PipelineDeps
       extracted = r.extracted;
       extractionOk = r.ok;
       extractionFailure = r.failure_reason ?? null;
+      extractionTransient = r.transient ?? false;
+      extractionRetryAfterMs = r.retry_after_ms;
       await save({
         extracted,
         extractionOk,
@@ -197,6 +218,12 @@ async function runPipeline(lead: Lead, action: ProcessAction, deps: PipelineDeps
           failedStage: "extraction",
           ...release,
         }),
+        failure: {
+          step: "extraction",
+          transient: extractionTransient,
+          retryAfterMs: extractionRetryAfterMs,
+          message: `LLM unavailable (${extractionFailure ?? "unknown"})`,
+        },
       };
     }
 
@@ -260,6 +287,6 @@ async function runPipeline(lead: Lead, action: ProcessAction, deps: PipelineDeps
       // rule lets the next submission recover the lead.
       console.error("[pipeline] could not persist failure", { leadId: lead.id, saveErr });
     }
-    return { action, lead: current };
+    return { action, lead: current, failure: { step, transient: true, message: `Pipeline error during ${step}: ${message.slice(0, 200)}` } };
   }
 }
