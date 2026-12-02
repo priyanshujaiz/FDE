@@ -12,8 +12,15 @@ export type RateLimitResult = {
   retryAfter: number;
 };
 
-/** Client IP as set by the platform. On Vercel x-forwarded-for is overwritten by the edge, not client-controlled. */
+/**
+ * Client IP for rate limiting (G8). Forwarding headers are only trusted on
+ * Vercel, whose edge overwrites x-forwarded-for / x-real-ip with the real
+ * client address (verified in production: random spoofed values did not
+ * escape the limit). Anywhere else a client could forge them, so all
+ * requests share one "local" bucket.
+ */
 export function clientIp(headers: Headers): string {
+  if (process.env.VERCEL !== "1") return "local";
   return (
     headers.get("x-real-ip")?.trim() ||
     headers.get("x-forwarded-for")?.split(",")[0]?.trim() ||
