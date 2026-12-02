@@ -13,7 +13,9 @@ import { fmtConfidence, fullDate, timeAgo } from "@/lib/client/format";
 import { useDashboardParams, useLeads } from "@/lib/client/hooks";
 import type { LeadRow, ListFilter } from "@/lib/client/types";
 import { cn } from "@/lib/utils";
+import { BatchesMenu } from "./batches-menu";
 import { StatusBadge, Tag } from "./status";
+import { UploadDialog } from "./upload-dialog";
 
 const TABS: { key: ListFilter; label: string }[] = [
   { key: "all", label: "All" },
@@ -109,7 +111,8 @@ export function LeadsView() {
               </button>
             )}
           </div>
-          <ComingSoon icon={Upload} label="Upload CSV" phase="Phase 7" />
+          <UploadDialog onUploaded={(id) => update({ batch: id, lead: null })} />
+          <BatchesMenu onOpen={(id) => update({ batch: id, lead: null })} />
           <ComingSoon icon={Download} label="Export" phase="Phase 8" />
         </div>
       </div>

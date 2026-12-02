@@ -1,10 +1,10 @@
 "use client";
 
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useCallback } from "react";
+import { useCallback, useEffect } from "react";
 import { api } from "./api";
-import type { LeadDetail, LeadList, ListFilter } from "./types";
+import type { BatchSummary, BatchView, LeadDetail, LeadList, ListFilter } from "./types";
 
 const FILTERS: ListFilter[] = ["all", "AUTO_QUALIFIED", "NEEDS_REVIEW", "APPROVED", "REJECTED", "FAILED"];
 
@@ -18,6 +18,7 @@ export function useDashboardParams() {
   const q = sp.get("q") ?? "";
   const page = Math.max(1, Number.parseInt(sp.get("page") ?? "1", 10) || 1);
   const lead = sp.get("lead");
+  const batch = sp.get("batch");
 
   const update = useCallback(
     (patch: Record<string, string | number | null>) => {
@@ -32,7 +33,7 @@ export function useDashboardParams() {
     [sp, router, pathname],
   );
 
-  return { filter, q, page, lead, update };
+  return { filter, q, page, lead, batch, update };
 }
 
 export const leadsKey = (filter: ListFilter, q: string, page: number) => ["leads", { filter, q, page }] as const;
@@ -60,5 +61,54 @@ export function useLead(id: string | null) {
     queryFn: async () => (await api<LeadDetail>(`/api/leads/${encodeURIComponent(id!)}`)).data,
     refetchInterval: (query) => (query.state.data?.status === "PROCESSING" ? 2_000 : false),
     retry: (count, err) => (err as { status?: number }).status !== 404 && count < 2,
+  });
+}
+
+/** Batch progress for the drawer: polls every 1.5s while the batch is processing. */
+export function useBatch(id: string | null) {
+  return useQuery({
+    queryKey: ["batch", id],
+    enabled: !!id,
+    queryFn: async () => (await api<BatchView>(`/api/batches/${encodeURIComponent(id!)}`)).data,
+    refetchInterval: (q) => (q.state.data?.status === "processing" ? 1_500 : false),
+    retry: (count, err) => (err as { status?: number }).status !== 404 && count < 2,
+  });
+}
+
+/**
+ * Second processing driver (P1): while a batch drawer is open and the batch is
+ * processing, keep calling the tick endpoint (one request in flight at a time).
+ * If the server's after() driver is alive this returns immediately; if it died,
+ * this call takes over. Closing the tab simply stops this driver.
+ */
+export function useBatchTicker(id: string | null, processing: boolean) {
+  const qc = useQueryClient();
+  useEffect(() => {
+    if (!id || !processing) return;
+    let stopped = false;
+    (async () => {
+      while (!stopped) {
+        try {
+          await api(`/api/batches/${encodeURIComponent(id)}/tick`, { method: "POST" });
+          qc.invalidateQueries({ queryKey: ["batch", id] });
+          qc.invalidateQueries({ queryKey: ["leads"] });
+        } catch {
+          /* transient network error: try again on the next loop */
+        }
+        await new Promise((r) => setTimeout(r, 3_000));
+      }
+    })();
+    return () => {
+      stopped = true;
+    };
+  }, [id, processing, qc]);
+}
+
+export function useBatches(enabled: boolean) {
+  return useQuery({
+    queryKey: ["batches"],
+    enabled,
+    queryFn: async () => (await api<{ batches: BatchSummary[] }>("/api/batches")).data.batches,
+    refetchInterval: enabled ? 5_000 : false,
   });
 }

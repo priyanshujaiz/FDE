@@ -128,3 +128,47 @@ export type IngestResponse = {
   field?: string;
   retry_after?: number;
 };
+
+// ---- CSV batches ----
+export type BatchStatus = "processing" | "completed" | "completed_with_errors";
+export type RowState = "pending" | "processing" | "retry_wait" | "done" | "duplicate" | "duplicate_in_file" | "invalid" | "failed";
+
+export type BatchRowView = {
+  row_number: number;
+  external_id: string | null;
+  source: string | null;
+  raw_text: string | null;
+  state: RowState;
+  error: string | null;
+  attempts: number;
+  history: { attempt?: number; at: string; outcome: string; error?: string; retry_in_ms?: number }[];
+  next_attempt_at: string | null;
+  duplicate_of_row: number | null;
+  lead_id: string | null;
+  result_status: LeadStatus | null;
+};
+
+export type BatchView = {
+  batch_id: string;
+  filename: string;
+  status: BatchStatus;
+  total_rows: number;
+  created_at: string;
+  finished_at: string | null;
+  paused_until: string | null;
+  driver_active: boolean;
+  counts: { states: Partial<Record<RowState, number>>; results: Partial<Record<LeadStatus, number>> };
+  rows: BatchRowView[];
+};
+
+export type BatchSummary = {
+  batch_id: string;
+  filename: string;
+  status: BatchStatus;
+  total_rows: number;
+  created_at: string;
+  finished_at: string | null;
+  settled: number;
+  failed: number;
+  invalid: number;
+};

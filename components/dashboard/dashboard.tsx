@@ -4,12 +4,13 @@ import { Inbox, Settings } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useDashboardParams } from "@/lib/client/hooks";
+import { BatchDrawer } from "./batch-drawer";
 import { IntakePanel } from "./intake-panel";
 import { LeadDrawer } from "./lead-drawer";
 import { LeadsView } from "./leads-view";
 
 export function Dashboard() {
-  const { lead, update } = useDashboardParams();
+  const { lead, batch, update } = useDashboardParams();
   return (
     <div className="flex min-h-dvh flex-col lg:h-dvh">
       <header className="flex h-12 shrink-0 items-center gap-3 border-b px-4">
@@ -46,6 +47,8 @@ export function Dashboard() {
         </main>
       </div>
 
+      {/* One drawer at a time: a lead opened from a batch returns to the batch on close. */}
+      <BatchDrawer id={lead ? null : batch} onClose={() => update({ batch: null })} onOpenLead={(id) => update({ lead: id })} />
       <LeadDrawer id={lead} onClose={() => update({ lead: null })} />
     </div>
   );
