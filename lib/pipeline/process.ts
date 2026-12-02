@@ -28,7 +28,7 @@ const defaultDeps: PipelineDeps = { extract: (t, s) => extractLead(t, s), enrich
 const DNS_TECH_FAILURE = new Set(["timeout", "error"]);
 const HTTP_TECH_FAILURE = new Set<WebsiteOutcome>(["timeout", "blocked", "connect_error", "tls_error", "error"]);
 
-function enrichmentEvents(r: EnrichmentResult): EventInput[] {
+export function enrichmentEvents(r: EnrichmentResult): EventInput[] {
   const dns: EventInput = r.dns
     ? {
         stage: "enrichment_dns",
