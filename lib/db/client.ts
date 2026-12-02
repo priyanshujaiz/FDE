@@ -8,4 +8,7 @@ import * as schema from "./schema";
 const url = process.env.DATABASE_URL;
 if (!url) throw new Error("DATABASE_URL is not set");
 
-export const db = drizzle(neon(url), { schema });
+/** Raw Neon client: used where we need a non-interactive transaction with an
+ *  explicit isolation level (e.g. the SERIALIZABLE active-batch limit). */
+export const sqlClient = neon(url);
+export const db = drizzle(sqlClient, { schema });
