@@ -13,9 +13,13 @@ export const config = {
     maxCalls: 3, // initial + repair + one provider switch; see D3
     minCallMs: 1_500, // don't start a call with less time than this left
     maxInputChars: 8_000,
+    // A provider 429 asking us to wait longer than this is a quota exhaustion:
+    // the provider is put on cooldown instead of being called every minute.
+    cooldownThresholdMs: 2 * 60_000,
     // Shared pace limits per provider (P2). Groq TPM/RPD verified from its
     // x-ratelimit-* response headers on 2026-12-02 (8000 TPM, 1000 RPD); RPM is
-    // Groq's documented value. Gemini sends no limit headers: unverified defaults.
+    // Groq's documented value. Gemini RPD verified from a 429's QuotaFailure
+    // (quotaValue 20 requests/day on the free tier, 2026-12-02); RPM conservative.
     limits: {
       groq: {
         rpm: num(process.env.GROQ_RPM, 30),
@@ -23,9 +27,9 @@ export const config = {
         rpd: num(process.env.GROQ_RPD, 1_000),
       },
       gemini: {
-        rpm: num(process.env.GEMINI_RPM, 10),
+        rpm: num(process.env.GEMINI_RPM, 5),
         tpm: num(process.env.GEMINI_TPM, 250_000),
-        rpd: num(process.env.GEMINI_RPD, 250),
+        rpd: num(process.env.GEMINI_RPD, 20),
       },
     },
   },

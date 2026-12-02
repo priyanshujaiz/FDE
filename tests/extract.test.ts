@@ -141,13 +141,15 @@ describe("extractLead (D3 retry policy)", () => {
     expect(r.attempts[0]).toMatchObject({ provider: "groq", outcome: "rate_limited" });
   });
 
-  it("no budget anywhere -> transient failure with the longest Retry-After", async () => {
+  it("no budget anywhere -> transient failure with the EARLIEST recovery across providers", async () => {
     const { deps } = setup([], []);
     const pace = async (provider: string) => {
       throw new ProviderError("rate_limited", "local pace limit", undefined, undefined, provider === "groq" ? 12_000 : 40_000);
     };
     const r = await extractLead(TEXT, "email", { ...deps, pace });
-    expect(r).toMatchObject({ ok: false, transient: true, retry_after_ms: 40_000 });
+    // Found in a production load test: taking the longest wait (Gemini's daily
+    // quota, ~20h) parked rows for hours although Groq recovered in a minute.
+    expect(r).toMatchObject({ ok: false, transient: true, retry_after_ms: 12_000 });
   });
 
   it("output still invalid after repair is NOT transient (retrying later won't help)", async () => {
@@ -165,5 +167,19 @@ describe("extractLead (D3 retry policy)", () => {
     });
     expect(r.attempts[0].tokens).toBe(1234);
     expect(settled).toEqual([1234]);
+  });
+
+  it("a provider failing without a retry hint makes the recovery time unknown (normal backoff)", async () => {
+    const { deps } = setup([new ProviderError("server_error", "boom", 503)], [new ProviderError("rate_limited", "quota", 429, undefined, 72_000_000)]);
+    const r = await extractLead(TEXT, "email", deps);
+    expect(r).toMatchObject({ ok: false, transient: true });
+    expect(r.retry_after_ms).toBeUndefined();
+  });
+
+  it("tells the pace limiter when the PROVIDER (not our ledger) returned 429", async () => {
+    const rejected: (number | undefined)[] = [];
+    const { deps } = setup([new ProviderError("rate_limited", "quota", 429, undefined, 72_000_000)], [VALID]);
+    await extractLead(TEXT, "email", { ...deps, pace: async () => ({ settle: async () => {}, providerRejected: async (ms) => void rejected.push(ms) }) });
+    expect(rejected).toEqual([72_000_000]);
   });
 });

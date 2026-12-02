@@ -81,7 +81,9 @@ export async function extractLead(
   const repaired = new Set<ProviderName>();
   let failure_reason = "attempt limit reached";
   let transient = true; // deadline / attempt limit are transient
-  let retryAfterMs: number | undefined;
+  // When can ANY provider take this call again? Earliest hint wins; a provider
+  // that failed without a hint means "unknown" (normal backoff applies).
+  const recovery = new Map<ProviderName, number | undefined>();
 
   while (attempts.length < maxCalls) {
     const remaining = deadlineMs - (deps.now() - start);
@@ -118,7 +120,8 @@ export async function extractLead(
         err instanceof ProviderError ? err : new ProviderError("network", (err as Error).message);
       // Rejected calls consumed no tokens; a timeout may have, so keep the estimate.
       await ticket?.settle(e.kind === "timeout" ? undefined : 0);
-      if (e.retryAfterMs !== undefined) retryAfterMs = Math.max(retryAfterMs ?? 0, e.retryAfterMs);
+      if (e.kind === "rate_limited" && e.status === 429) await ticket?.providerRejected?.(e.retryAfterMs);
+      if (e.switchable) recovery.set(provider, e.retryAfterMs);
 
       if (e.kind === "output_invalid") {
         // Model produced schema-breaking output: a validation failure, not an outage.
@@ -182,6 +185,9 @@ export async function extractLead(
     corrections: [],
     failure_reason,
     transient,
-    retry_after_ms: retryAfterMs,
+    retry_after_ms:
+      recovery.size > 0 && [...recovery.values()].every((v) => v !== undefined)
+        ? Math.min(...([...recovery.values()] as number[]))
+        : undefined,
   };
 }
