@@ -103,3 +103,28 @@ The trail can therefore tell "this lead failed a check" apart from "our system h
   - The router re-runs, but only as a stored **recommendation**. An edit never changes the status or fires a webhook; only a human decision does.
   - Trade-off: edits are last-write-wins. Two reviewers editing the same lead at the same moment can overwrite each other's changes. Status changes are protected; field edits are not, and there is no version check.
 - **Reviewer identity is not real.** With no login (PS §3), every review is recorded as `reviewer: "anonymous"`. The trail proves *what* changed and *when*, not *who* changed it. Adding auth is the first item for production.
+
+## Bulk CSV (D1: concurrency, rate limits, partial failures)
+
+- **The queue lives in Postgres, and nothing important is kept only in memory.**
+  - Upload validates the file, stores every row in `batch_rows` (`pending`, `invalid` or `duplicate_in_file`) and returns at once.
+  - Rows are worked by **one driver at a time**, using a lease on the batch with a 60 s expiry. The driver is either `after()`, which keeps working for about 240 s after the upload response, or the open batch drawer, which calls an idempotent `tick` endpoint.
+  - `after()` is a convenience, **not** a durable queue. If it dies, its lease expires and the open drawer takes over. If nobody has the drawer open, the batch pauses and resumes the next time anyone opens it.
+- **Rows are claimed atomically with a 120 s lease each.** All result writes are conditional on that lease, so a worker killed halfway through a row can't overwrite a later attempt. Its row is picked up again when the lease expires.
+  - **Bug found in a live run:** `WHERE id IN (SELECT … LIMIT 3 FOR UPDATE SKIP LOCKED)` claimed **5** rows. Postgres can evaluate that subquery more than once, and with `SKIP LOCKED` each evaluation can return different rows. Claiming now uses a `MATERIALIZED` CTE, and the test checks the database's own count of processing rows.
+- **One LLM budget for every channel.** The API, the dashboard and CSV rows all draw on one Groq account, so per-batch concurrency (3) isn't enough. Every LLM call first reserves budget in Postgres: one request plus estimated tokens, checked against RPM, TPM and the daily cap in a single statement. The reservation is then corrected with the provider's real usage.
+  - Groq's limits were read from its `x-ratelimit-*` response headers: **8,000 TPM** and **1,000 RPD**. TPM is the real ceiling. At the measured ~850 tokens per extraction, that's about 9 calls a minute, not the nominal 30.
+  - If Groq has no budget, the call goes to Gemini. If neither has budget, the batch records `paused_until` and waits instead of using up attempts. In the 18-row test file, Groq spent 6.8k tokens in one minute, the limiter held the next calls into the following minute, and there were zero 429s.
+- **Rows that fail temporarily are retried, and nothing is lost.** Provider outages, rate limits and pipeline exceptions back off about 10 s, then 30 s, then 90 s (with jitter, and longer if the provider's `Retry-After` asks), for up to 3 attempts. After that the row is `failed`, its lead stays NEEDS_REVIEW with the reason, and "Retry failed rows" re-queues only those rows. Each row keeps a history of every attempt.
+  - Output that is still invalid after the repair attempt is **not** retried, because waiting won't fix it.
+  - A lead that another channel is processing at that moment waits about 5 s and doesn't use an attempt.
+- **Limits:**
+  - Per file: 1 MB, 100 rows, `raw_text` up to 5,000 characters.
+  - Per IP: 5 uploads an hour.
+  - Globally: **at most 2 batches processing**, enforced in a SERIALIZABLE transaction so two simultaneous uploads can't both take the last slot. A batch with no activity for 10 minutes stops counting toward the limit.
+  - Trade-off: a very large burst of uploads waits behind those 2 slots instead of queueing indefinitely.
+- **Rows that can't be trusted are never processed.**
+  - Bad rows are marked `invalid` with the exact message the API would give, and the rest of the file continues.
+  - A row whose columns are misaligned (usually an unquoted comma) also loses its `external_id`, because that cell can't be trusted either.
+  - Identical text within the file is linked to its first occurrence. Text already in the database becomes `duplicate`, with no LLM call.
+- **Batches are public.** With no login, anyone with the dashboard can see every batch and its rows, just as with leads.
