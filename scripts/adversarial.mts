@@ -84,7 +84,7 @@ const LOAD = argv.includes("--load");
 
 type Res = { status: number; headers: Headers; json: Record<string, unknown>; text: string; ms: number };
 
-async function http(method: string, path: string, opts: { json?: unknown; body?: BodyInit; headers?: Record<string, string>; retry429?: boolean } = {}): Promise<Res> {
+async function http(method: string, path: string, opts: { json?: unknown; body?: BodyInit; headers?: Record<string, string>; retry429?: boolean; noNetworkRetry?: boolean } = {}): Promise<Res> {
   for (let attempt = 0; ; attempt++) {
     const t0 = Date.now();
     let res: Response;
@@ -101,7 +101,7 @@ async function http(method: string, path: string, opts: { json?: unknown; body?:
       // GETs, and POSTs whose effect is deduplicated server-side. Never multipart uploads.
       const cause = (e as { cause?: { code?: string; message?: string } }).cause;
       const why = cause?.code ?? cause?.message ?? (e as Error).message;
-      if (attempt < 3 && !(opts.body instanceof FormData)) {
+      if (attempt < 3 && !(opts.body instanceof FormData) && !opts.noNetworkRetry) {
         await new Promise((r) => setTimeout(r, 1500 * (attempt + 1)));
         continue;
       }
@@ -127,8 +127,23 @@ async function register(entity: "lead" | "batch", id: unknown) {
   if (typeof id === "string") await sql`insert into test_runs (run_id, entity, entity_id) values (${RUN}, ${entity}, ${id}) on conflict do nothing`;
 }
 
+/**
+ * Self-pacing: wait until Groq's current-minute budget (the app's own llm_usage
+ * ledger) has room, so cases don't starve each other of quota and the suite
+ * measures pipeline logic, not quota exhaustion (which has its own tests).
+ */
+async function waitForLlmBudget() {
+  for (let i = 0; i < 40; i++) {
+    const [u] = await sql`select coalesce(sum(requests),0)::int as r, coalesce(sum(tokens),0)::int as t,
+      extract(second from now())::float as sec from llm_usage where provider = 'groq' and window_start = date_trunc('minute', now())`;
+    if (u.r < 24 && u.t < 6000) return;
+    await new Promise((r) => setTimeout(r, Math.max(1000, (61 - u.sec) * 1000)));
+  }
+}
+
 /** Submit a lead; registers it ONLY if this call created it (201). */
 async function ingest(raw_text: string, source = "email", path = "/api/ingest", headers: Record<string, string> = {}) {
+  await waitForLlmBudget();
   const r = await http("POST", path, { json: { source, raw_text }, retry429: true, headers });
   if (r.status === 201) await register("lead", r.json.lead_id);
   return r;
@@ -230,12 +245,12 @@ notQualified("phone number only", tag(`call me back about pricing +91 98765 4321
 add("C", "obfuscated email: 'at' / 'dot'", "email recovered as jane@shopify.com (G1)", async () => {
   const r = await ingest(tag(`Need an AI support agent for our store, budget $15k. Write to jane at shopify dot com`));
   const d = await detail(r.json.lead_id);
-  return o(d.extracted?.email === "jane@shopify.com", `email=${d.extracted?.email}`);
+  return o(d.extracted?.email === "jane@shopify.com", `email=${d.extracted?.email}, extraction_ok=${d.extraction_ok}${d.extraction_ok === false ? ` (${d.routing_reason})` : ""}`);
 });
 add("C", "obfuscated email: [at] / [dot]", "email recovered as omar@gitlab.com (G1)", async () => {
   const r = await ingest(tag(`Looking for a partnership on AI tooling. omar [at] gitlab [dot] com`));
   const d = await detail(r.json.lead_id);
-  return o(d.extracted?.email === "omar@gitlab.com", `email=${d.extracted?.email}`);
+  return o(d.extracted?.email === "omar@gitlab.com", `email=${d.extracted?.email}, extraction_ok=${d.extraction_ok}${d.extraction_ok === false ? ` (${d.routing_reason})` : ""}`);
 });
 add("C", "two emails in one message", "picks one that appears in the text", async () => {
   const text = tag(`Hi, Priya (priya@asana.com) here, cc my assistant tom@asana.com. Need a quote for 20 agents.`);
@@ -279,7 +294,8 @@ add("E", "20 identical submissions at once (10 via /api/ingest + 10 via /api/lea
   }
   const text = tag(`Concurrency check: we want 30 seats of your AI agent, budget $40k. kim@dropbox.com`);
   const rs = await Promise.all(
-    Array.from({ length: 20 }, (_, i) => http("POST", i % 2 ? "/api/leads" : "/api/ingest", { json: { source: "email", raw_text: text } })),
+    // No client-side network retry here: a re-sent request would count twice against the limit.
+    Array.from({ length: 20 }, (_, i) => http("POST", i % 2 ? "/api/leads" : "/api/ingest", { json: { source: "email", raw_text: text }, noNetworkRetry: true })),
   );
   const created = rs.filter((r) => r.status === 201);
   for (const r of created) await register("lead", r.json.lead_id);
