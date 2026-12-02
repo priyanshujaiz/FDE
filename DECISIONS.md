@@ -57,3 +57,36 @@ An event's `status` says whether the **operation completed**, not whether the an
 - Timeouts, SSRF blocks and connection or TLS failures are `error`.
 
 The trail can therefore tell "this lead failed a check" apart from "our system had a problem". No credentials are ever written to events.
+
+## Public API: `POST /api/ingest` (input hardening, D4)
+
+- **Every check runs before the LLM, cheapest first.**
+  1. Content type must be JSON, otherwise 415.
+  2. The body is capped at 20 KB *while it streams in*, because `Content-Length` can be missing or false. Too large gives 413.
+  3. Malformed JSON gives 400.
+  4. `raw_text` that is missing, not a string, empty or only whitespace gives 400 with a `field`. Over 5,000 characters gives 413.
+  5. `source` must be one of `email`, `form`, `dm`, `transcript`. A missing or unknown value is rejected, never defaulted, because a silent default would corrupt source attribution.
+  6. Rate limit, then the pipeline.
+
+  Invalid requests don't count against the rate limit, so testing bad payloads can't lock out good ones.
+- **Rate limit: 10 requests per minute per IP, with a counter shared through Postgres.**
+  - It's a single atomic upsert, so every serverless instance shares one budget. An in-memory `Map` would give each instance its own budget.
+  - Twenty parallel requests against a limit of 5 let exactly 5 through. In production, 10 requests were accepted and the 11th got 429 with `Retry-After`.
+  - IPs are stored hashed.
+  - If the counter itself fails, requests are allowed through (fail open), so a DB hiccup doesn't take the API down.
+  - Trade-off: a fixed window lets up to 2× the limit through around a minute boundary. Upstash Redis with a sliding window would be tighter, but it means another service and another secret.
+- **Duplicates are answers, not errors.**
+  - 201: new lead.
+  - 200 with `duplicate: true`: an existing lead, returned with no LLM call. If its earlier run failed, it is re-processed and the response adds `retried: true`.
+  - 202 with `Retry-After: 2`: the same lead is being processed right now. Three identical simultaneous requests in production gave one 201 and two 202s.
+  - 503: a technical failure. The lead is saved, and sending the same request again resumes it.
+
+## Bugs found and fixed (every one caught by a test or by running against live services)
+
+- **`BlockList` mixes address families.** Node also checks IPv4 addresses against IPv6 rules, so the `::ffff:0:0/96` rule blocked every public IPv4. A unit test caught it. Fix: separate lists per family.
+- **Vercel's `getaddrinfo` returns `EBUSY`, not `ENOTFOUND`, for a non-existent domain.** Production logged "request failed" where it should have said "host not found". Switching fully to c-ares fixed the error codes but made every hop 1–3 s slower on WSL. Final fix: the OS resolver first, and c-ares only to diagnose a failure. Every address is validated either way.
+- **Cache hits reported fake durations.** A cached lookup repeated the original 73 ms, so the audit trail described a request that never happened. Cache hits now log 0 ms with `cached: true` and the original duration.
+- **Others:**
+  - A budget of `$50,000` matched the `000` inside `$12,000`.
+  - Groq returned `gmail.com` as a company domain.
+  - `gemini-2.5-flash` is no longer offered to new accounts, so the fallback would have failed silently.
