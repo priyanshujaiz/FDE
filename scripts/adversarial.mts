@@ -263,15 +263,20 @@ website("domain resolving to 127.0.0.1", "127.0.0.1.nip.io", (x, st) => x === "b
 website("domain resolving to cloud metadata", "169.254.169.254.nip.io", (x, st) => x === "blocked" && st !== "AUTO_QUALIFIED", "blocked and NOT auto-qualified");
 website("domain resolving to 10.0.0.1", "10.0.0.1.nip.io", (x, st) => x === "blocked" && st !== "AUTO_QUALIFIED", "blocked and NOT auto-qualified");
 website("DNS-rebinding domain (public ↔ 127.0.0.1)", "make-1-1-1-1-rebind-127-0-0-1-rr.1u.ms", (x) => x !== "ok" && x !== "none", "checked, and never 'ok' against loopback (blocked or failed)");
-website("non-existent domain", `nothing-here-${DIGITS}.com`, (x) => x === "dns_error", "dns_error, no crash");
+website("non-existent domain", `rivertech-logistics-${DIGITS}.com`, (x) => x === "dns_error", "dns_error, no crash");
 
 // -------------------------------- E. concurrency, duplicates, rate limits ----
 add("E", "20 identical submissions at once (10 via /api/ingest + 10 via /api/leads)", "exactly one 201, the other 19 are 200/202, no 429, one lead in the DB", async () => {
   // Both endpoints share one pipeline and one dedup key, but each has its own
   // 10/min budget, so 10 + 10 in a fresh window tests dedup, not the limiter.
-  // Rate-limit windows follow the DATABASE clock (local clocks drift, e.g. WSL).
-  const [{ sec }] = await sql`select extract(second from now())::float as sec`;
-  if (sec > 0.5) await new Promise((r) => setTimeout(r, (60.3 - sec) * 1000));
+  // Rate-limit windows follow the DATABASE clock, and local timers drift from it
+  // (WSL was ~1s off, landing the burst in the previous, already-used window).
+  // Poll the DB clock until we are 1-6s into a fresh minute, then fire.
+  for (;;) {
+    const [{ sec }] = await sql`select extract(second from now())::float as sec`;
+    if (sec >= 1 && sec <= 6) break;
+    await new Promise((r) => setTimeout(r, sec > 6 ? Math.max(500, (60 - sec) * 1000 - 1000) : 400));
+  }
   const text = tag(`Concurrency check: we want 30 seats of your AI agent, budget $40k. kim@dropbox.com`);
   const rs = await Promise.all(
     Array.from({ length: 20 }, (_, i) => http("POST", i % 2 ? "/api/leads" : "/api/ingest", { json: { source: "email", raw_text: text } })),
@@ -462,7 +467,7 @@ if (LOAD) {
     await adopt();
     const secs = Math.round((Date.now() - t0) / 1000);
     const leadIds = (await sql`select lead_id from batch_rows where batch_id = ${id} and lead_id is not null`).map((r) => r.lead_id as string);
-    const owned = leadIds.length ? await sql`select id from leads where id = any(${leadIds}) and raw_text like ${"%" + RUN + "%"} and created_at > now() - interval '30 minutes'` : [];
+    const owned = leadIds.length ? await sql`select id from leads where id = any(${leadIds}) and raw_text like ${"%" + RUN + "%"} and created_at >= ${startedAt.toISOString()}` : [];
     for (const l of owned) await register("lead", l.id);
     const att = owned.length ? await sql`
       select detail->>'provider' as p, detail->>'outcome' as oc, count(*)::int as n, coalesce(sum((detail->>'tokens')::int),0)::int as tok
@@ -471,7 +476,7 @@ if (LOAD) {
     const rows = (final.counts as { states: Record<string, number> }).states;
     loadEvidence = {
       rows: 50, duration_s: secs, rows_per_min: +(50 / (secs / 60)).toFixed(1), peak_processing: peak, pacing_paused_polls: paused,
-      groq_ok: by("groq", "ok"), gemini_ok: by("gemini", "ok"), provider_429: by("groq", "rate_limited") + by("gemini", "rate_limited"),
+      groq_ok: by("groq", "ok"), gemini_ok: by("gemini", "ok"), rate_limited_attempts: by("groq", "rate_limited") + by("gemini", "rate_limited"),
       tokens: att.reduce((s, a) => s + (a.tok as number), 0), final_status: String(final.status), states: JSON.stringify(rows),
     };
     return o(final.status !== "processing" && peak <= 3, `${secs}s, peak=${peak}, states=${JSON.stringify(rows)}`);
