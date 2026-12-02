@@ -2,7 +2,7 @@ import { connection } from "next/server";
 import { handleIngest } from "@/lib/api/ingest-handler";
 import { listLeads, parseListParams } from "@/lib/leads/queries";
 
-export const maxDuration = 60;
+export const maxDuration = 120; // pipeline (~35s worst) + background webhook with retries (~50s)
 
 /** Dashboard table: ?status=&q=&page= (server-side filter, search, pagination). */
 export async function GET(req: Request) {

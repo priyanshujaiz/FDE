@@ -3,7 +3,7 @@ import { reviewResponse, type IdContext } from "@/lib/api/review-http";
 import { getLeadDetail } from "@/lib/leads/queries";
 import { retryLead } from "@/lib/leads/review";
 
-export const maxDuration = 60;
+export const maxDuration = 120; // pipeline (~35s worst) + background webhook with retries (~50s)
 
 /** Re-run a failed lead through the pipeline (same lease mechanism, same id). Calls the LLM: rate limited. */
 export async function POST(req: Request, ctx: IdContext) {

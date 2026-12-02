@@ -9,3 +9,6 @@ export async function POST(req: Request, ctx: IdContext) {
   const { id } = await ctx.params;
   return reviewResponse(async () => ({ ...(await approveLead(id, parseNote(body.value))), lead: await getLeadDetail(id) }));
 }
+
+// Approve fires lead.approved; its background delivery (with retries) needs ~50s.
+export const maxDuration = 90;
