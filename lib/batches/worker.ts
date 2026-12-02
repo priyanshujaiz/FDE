@@ -127,9 +127,12 @@ async function claimRows(batchId: string, n: number): Promise<BatchRow[]> {
     where batch_id = ${batchId} and state = 'processing' and attempts >= ${C.maxAttempts}
       and locked_at < now() - make_interval(secs => ${leaseSecs})`);
 
+  // MATERIALIZED CTE, not `WHERE id IN (SELECT ... LIMIT n FOR UPDATE SKIP LOCKED)`:
+  // Postgres may re-evaluate an IN-subquery, and with SKIP LOCKED each evaluation
+  // can return different rows, claiming more than n. Seen live: 5 "processing"
+  // rows with concurrency 3. The CTE picks the rows exactly once.
   const { rows } = await db.execute<Record<string, unknown>>(sql`
-    update batch_rows set state = 'processing', lease_token = gen_random_uuid()::text, locked_at = now(), attempts = attempts + 1
-    where id in (
+    with picked as materialized (
       select id from batch_rows
       where batch_id = ${batchId} and (
         state = 'pending'
@@ -140,7 +143,9 @@ async function claimRows(batchId: string, n: number): Promise<BatchRow[]> {
       limit ${n}
       for update skip locked
     )
-    returning id`);
+    update batch_rows r set state = 'processing', lease_token = gen_random_uuid()::text, locked_at = now(), attempts = r.attempts + 1
+    from picked where r.id = picked.id
+    returning r.id`);
   if (rows.length === 0) return [];
   return db
     .select()

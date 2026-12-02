@@ -55,20 +55,27 @@ describe.skipIf(!RUN)("batch worker", { timeout: 60_000 }, async () => {
 
   it("processes every row with at most 3 in flight; finishes completed; invalid/dup rows untouched", async () => {
     const tag = crypto.randomUUID();
-    const b = await newBatch(csv(7, tag) + `\nsms,bad source,bad\nemail,lead 0 ${tag},dup`);
+    const b = await newBatch(csv(12, tag) + `\nsms,bad source,bad\nemail,lead 0 ${tag},dup`);
     let inFlight = 0;
     let peak = 0;
-    const r = await W.drainBatch(b.id, 20_000, deps(async () => {
+    let peakDb = 0; // rows the DATABASE says are processing (catches over-claiming)
+    const r = await W.drainBatch(b.id, 30_000, deps(async () => {
       inFlight++;
       peak = Math.max(peak, inFlight);
+      const [{ n }] = await db
+        .select({ n: sql<number>`count(*)::int` })
+        .from(batchRows)
+        .where(sql`${batchRows.batchId} = ${b.id} and ${batchRows.state} = 'processing'`);
+      peakDb = Math.max(peakDb, n);
       await new Promise((res) => setTimeout(res, 40));
       inFlight--;
       return okResult();
     }));
-    expect(r).toMatchObject({ drove: true, processed: 7 });
+    expect(r).toMatchObject({ drove: true, processed: 12 });
     expect(peak).toBeLessThanOrEqual(3);
+    expect(peakDb).toBeLessThanOrEqual(3);
     const rows = await rowsOf(b.id);
-    expect(rows.filter((x) => x.state === "done")).toHaveLength(7);
+    expect(rows.filter((x) => x.state === "done")).toHaveLength(12);
     expect(rows.find((x) => x.externalId === "bad")?.state).toBe("invalid");
     expect(rows.find((x) => x.externalId === "dup")).toMatchObject({ state: "duplicate_in_file", duplicateOfRow: 1 });
     expect((await batchOf(b.id)).status).toBe("completed_with_errors"); // because of the invalid row
