@@ -43,6 +43,13 @@
       "when": 1796201779505,
       "tag": "0005_csv_batches_and_llm_usage",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1796204012127,
+      "tag": "0006_webhook_deliveries_and_settings",
+      "breakpoints": true
     }
   ]
 }

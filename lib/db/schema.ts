@@ -197,3 +197,56 @@ export const batchRows = pgTable(
 export type Batch = typeof batches.$inferSelect;
 export type BatchRow = typeof batchRows.$inferSelect;
 export type RowState = (typeof ROW_STATES)[number];
+
+// ---- Outbound webhook (Phase 8) ----------------------------------------------
+export const settings = pgTable("settings", {
+  key: text("key").primaryKey(),
+  value: jsonb("value"),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});
+
+// No auth: every settings change is recorded (W7). Mitigation, not authorization.
+export const settingsAudit = pgTable(
+  "settings_audit",
+  {
+    id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+    key: text("key").notNull(),
+    oldValue: jsonb("old_value"),
+    newValue: jsonb("new_value"),
+    ipHash: text("ip_hash"),
+    at: timestamp("at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("settings_audit_key_at_idx").on(t.key, t.at.desc())],
+);
+
+export const WEBHOOK_EVENTS = ["lead.auto_qualified", "lead.approved"] as const;
+export const DELIVERY_STATUSES = ["pending", "succeeded", "failed", "skipped"] as const;
+
+export const webhookDeliveries = pgTable(
+  "webhook_deliveries",
+  {
+    id: text("id").primaryKey(), // also the Idempotency-Key sent to the receiver
+    leadId: text("lead_id").notNull().references(() => leads.id, { onDelete: "cascade" }),
+    event: text("event", { enum: WEBHOOK_EVENTS }).notNull(),
+    status: text("status", { enum: DELIVERY_STATUSES }).notNull(),
+    attempts: integer("attempts").notNull().default(0),
+    // [{ n, at, url, status_code, duration_ms, ok, error, response_snippet }]
+    attemptLog: jsonb("attempt_log").notNull().default([]),
+    lastStatusCode: integer("last_status_code"),
+    lastError: text("last_error"),
+    // Single-sender lease so after() and a manual retry never POST concurrently.
+    leaseToken: text("lease_token"),
+    lockedAt: timestamp("locked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow().$onUpdate(() => new Date()),
+    deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+  },
+  (t) => [
+    // W6: at most one delivery per lead per event, enforced by the database.
+    uniqueIndex("webhook_deliveries_lead_event_idx").on(t.leadId, t.event),
+    index("webhook_deliveries_status_idx").on(t.status),
+  ],
+);
+
+export type WebhookDelivery = typeof webhookDeliveries.$inferSelect;
+export type WebhookEvent = (typeof WEBHOOK_EVENTS)[number];
