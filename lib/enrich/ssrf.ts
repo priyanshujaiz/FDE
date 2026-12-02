@@ -1,6 +1,7 @@
 import { lookup as osLookup, type LookupAddress } from "node:dns";
 import { Resolver } from "node:dns/promises";
 import { BlockList, isIP } from "node:net";
+import { Agent } from "undici";
 
 /**
  * SSRF guard (D4). Any outbound request built from untrusted input (lead
@@ -148,3 +149,7 @@ export function makeGuardedLookup(resolve: ResolveAll = hybridResolveAll) {
 }
 
 export const guardedLookup = makeGuardedLookup();
+
+/** undici dispatcher whose every connection resolves through guardedLookup.
+ *  Shared by website enrichment and outbound webhooks. */
+export const ssrfAgent = new Agent({ connect: { lookup: guardedLookup } });

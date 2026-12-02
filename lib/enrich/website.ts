@@ -1,7 +1,7 @@
-import { Agent, fetch as undiciFetch } from "undici";
+import { fetch as undiciFetch } from "undici";
 import { config } from "../config";
 import { cacheKey, TtlCache } from "./cache";
-import { guardedLookup, SsrfError, validateUrl } from "./ssrf";
+import { SsrfError, ssrfAgent, validateUrl } from "./ssrf";
 
 export type WebsiteOutcome =
   | "ok" // got a final response (live or not, see `live`)
@@ -37,10 +37,9 @@ type MinimalResponse = {
 };
 export type FetchFn = (url: string, init: FetchInit) => Promise<MinimalResponse>;
 
-// All connections go through guardedLookup: the IP validated is the IP dialled.
-const agent = new Agent({ connect: { lookup: guardedLookup } });
+// All connections go through guardedLookup (ssrfAgent): the IP validated is the IP dialled.
 const safeFetch: FetchFn = (url, init) =>
-  undiciFetch(url, { ...init, dispatcher: agent }) as unknown as Promise<MinimalResponse>;
+  undiciFetch(url, { ...init, dispatcher: ssrfAgent }) as unknown as Promise<MinimalResponse>;
 
 const REDIRECTS = new Set([301, 302, 303, 307, 308]);
 const LIVE_EXTRA = new Set([401, 403, 429]); // real server, blocking bots (E2)
