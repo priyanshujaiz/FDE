@@ -28,6 +28,12 @@ export const config = {
     qualifyConfidence: num(process.env.QUALIFY_CONFIDENCE, 0.75),
     spamRejectConfidence: num(process.env.SPAM_REJECT_CONFIDENCE, 0.6),
   },
+  api: {
+    maxBodyBytes: 20 * 1024,
+    maxRawTextChars: 5_000,
+    maxExternalIdChars: 200,
+    rateLimitPerMinute: num(process.env.INGEST_RATE_LIMIT_PER_MIN, 10),
+  },
   pipeline: {
     // A PROCESSING lead whose lease is older than this is treated as crashed and
     // may be re-claimed. > LLM deadline (24s) + enrichment + webhook, < Vercel 300s.
