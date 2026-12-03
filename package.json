@@ -14,7 +14,8 @@
     "test:db": "node --env-file=.env.local node_modules/vitest/vitest.mjs run tests/db",
     "try:enrich": "node --env-file=.env.local --import tsx scripts/try-enrich.ts",
     "try:pipeline": "node --env-file=.env.local --import tsx scripts/try-pipeline.ts",
-    "adversarial": "node --env-file=.env.local --import tsx scripts/adversarial.mts"
+    "adversarial": "node --env-file=.env.local --import tsx scripts/adversarial.mts",
+    "seed:demo": "node --import tsx scripts/seed-demo.mts"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.2.2",
