@@ -1,6 +1,6 @@
 # DECISIONS
 
-**Architecture.** Next.js 16 (TypeScript) on Vercel + Neon Postgres. One pipeline, `processLead()`, behind all three channels (dashboard, CSV, `POST /api/ingest`): normalize + dedup → LLM extraction (Groq `gpt-oss-120b`, Gemini fallback) checked by Zod and code → live DNS/MX + website checks behind an SSRF guard → deterministic router → per-step audit trail → outbound webhook (saved before it's sent). Postgres holds leads, events, the CSV queue, rate limits and the shared LLM budget. No login (PS §3).
+**Architecture.** Next.js 16 (TypeScript) on Vercel + Neon Postgres. One pipeline, `processLead()`, behind all three channels (dashboard, CSV, `POST /api/ingest`): normalize + dedup → LLM extraction (Groq `gpt-oss-120b`, Gemini fallback) checked by Zod and code → live DNS/MX + website checks behind an SSRF guard → deterministic router → per-step audit trail → outbound webhook (saved before it's sent). Postgres holds leads, events, the CSV queue, rate limits and the shared LLM budget. No login.
 
 **D1. Batch concurrency and rate limits.**
 - **Queue and drivers:** CSV rows go into a Postgres queue with one driver per batch: `after()`, or an open batch drawer that takes over through a 60 s lease.
