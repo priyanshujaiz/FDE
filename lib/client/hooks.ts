@@ -1,7 +1,7 @@
 "use client";
 
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useSearchParams } from "next/navigation";
 import { useCallback, useEffect } from "react";
 import { api } from "./api";
 import type { BatchSummary, BatchView, LeadDetail, LeadList, ListFilter } from "./types";
@@ -11,7 +11,6 @@ const FILTERS: ListFilter[] = ["all", "AUTO_QUALIFIED", "NEEDS_REVIEW", "APPROVE
 /** Dashboard state lives in the URL: /?status=&q=&page=&lead= (shareable, back-button friendly). */
 export function useDashboardParams() {
   const sp = useSearchParams();
-  const router = useRouter();
   const pathname = usePathname();
   const raw = sp.get("status") ?? "all";
   const filter = (FILTERS as string[]).includes(raw) ? (raw as ListFilter) : "all";
@@ -21,17 +20,21 @@ export function useDashboardParams() {
   const batch = sp.get("batch");
   const webhook = sp.get("webhook") === "failed" ? ("failed" as const) : null;
 
+  // Native history API instead of router.replace: Next keeps useSearchParams in
+  // sync, but no server round trip (router.replace fetched the page's RSC payload
+  // on every drawer open/close and filter change, which felt like 1-5 s).
+  // Reads window.location so rapid successive updates never use a stale copy.
   const update = useCallback(
     (patch: Record<string, string | number | null>) => {
-      const next = new URLSearchParams(sp.toString());
+      const next = new URLSearchParams(window.location.search);
       for (const [k, v] of Object.entries(patch)) {
         if (v === null || v === "" || (k === "status" && v === "all") || (k === "page" && v === 1)) next.delete(k);
         else next.set(k, String(v));
       }
       const qs = next.toString();
-      router.replace(qs ? `${pathname}?${qs}` : pathname, { scroll: false });
+      window.history.replaceState(null, "", qs ? `${pathname}?${qs}` : pathname);
     },
-    [sp, router, pathname],
+    [pathname],
   );
 
   return { filter, q, page, lead, batch, webhook, update };
